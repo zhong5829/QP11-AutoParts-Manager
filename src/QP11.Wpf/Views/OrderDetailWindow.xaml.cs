@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Data;
 using System.Windows;
 using System.Windows.Input;
 using Dapper;
 using Microsoft.Extensions.DependencyInjection;
+using QP11.Core.Entities;
 using QP11.Core.Interfaces;
 
 namespace QP11.Wpf.Views;
@@ -26,8 +28,15 @@ public class OrderDetailItem
 /// <summary>只读单据详情查看窗口</summary>
 public partial class OrderDetailWindow : Window
 {
+    private static readonly Serilog.ILogger _log = Serilog.Log.ForContext<OrderDetailWindow>();
+
     private readonly string _sn;
     private readonly OrderType _orderType;
+    private string? _supplierSid;   // 采购单当前供应商编号
+    private string? _supplierName;  // 采购单当前供应商名称
+
+    /// <summary>供应商修改成功后触发，供打开方（如配件历史窗口）刷新相关列表</summary>
+    public event Action? SupplierChanged;
 
     public OrderDetailWindow(string sn, OrderType orderType)
     {
@@ -127,7 +136,8 @@ public partial class OrderDetailWindow : Window
             using var db = await dbFactory.CreateAsync();
 
             // 查询采购单头信息
-            var headSql = @"SELECT sn, supplier_infor.name AS SupplierName,
+            var headSql = @"SELECT sn, bill_buy.supplier AS SupplierSid,
+                            supplier_infor.name AS SupplierName,
                             worker, [operator], invoice,
                             total, cash, checks, arrear,
                             zhifubao, weixin, yunfei, memo, datetime
@@ -140,7 +150,11 @@ public partial class OrderDetailWindow : Window
             {
                 txtSn.Text = head.sn?.ToString() ?? sn;
                 txtDate.Text = ((DateTime)head.datetime).ToString("yyyy-MM-dd HH:mm:ss");
-                txtPartner.Text = head.SupplierName?.ToString() ?? "";
+                _supplierSid = head.SupplierSid?.ToString()?.TrimEnd();
+                _supplierName = head.SupplierName?.ToString()?.TrimEnd() ?? "";
+                lblPartner.Text = "供应商:";
+                btnChangeSupplier.Visibility = Visibility.Visible;
+                txtPartner.Text = _supplierName;
                 txtWorker.Text = head.worker?.ToString() ?? "";
                 txtOperator.Text = head.operator_?.ToString() ?? "";
 
@@ -200,6 +214,70 @@ public partial class OrderDetailWindow : Window
     }
 
     private void BtnClose_Click(object sender, RoutedEventArgs e) => Close();
+
+    /// <summary>修改采购单供应商：选择供应商 → 确认 → 密码验证 → 事务同步单头与应付账目</summary>
+    private async void BtnChangeSupplier_Click(object sender, RoutedEventArgs e)
+    {
+        if (_orderType != OrderType.Buy) return;
+        if (string.IsNullOrEmpty(_supplierSid))
+        {
+            MessageBox.Show("单据信息尚未加载完成，请稍后再试", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        // 1. 选择新供应商
+        var selector = new SupplierSelectorWindow { Owner = this };
+        if (selector.ShowDialog() != true || selector.SelectedSupplier == null) return;
+        var newSid = selector.SelectedSupplier.Sid?.TrimEnd();
+        var newName = selector.SelectedSupplier.Name?.TrimEnd() ?? "(未命名)";
+        if (string.IsNullOrEmpty(newSid)) return;
+        if (newSid == _supplierSid)
+        {
+            MessageBox.Show("新供应商与当前供应商相同，无需修改", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        // 2. 确认修改内容
+        var confirm = MessageBox.Show(
+            $"确定将本单供应商由「{_supplierName}」改为「{newName}」吗？\n\n关联应付账目将同步更新。",
+            "修改供应商确认", MessageBoxButton.YesNo, MessageBoxImage.Question);
+        if (confirm != MessageBoxResult.Yes) return;
+
+        // 3. 操作员密码验证
+        var pwdDlg = new MemoConfirmDialog(App.CurrentUser!) { Owner = this };
+        if (pwdDlg.ShowDialog() != true) return;
+
+        // 4. 同一事务内同步 bill_buy 与 arrearage
+        var oldSid = _supplierSid;
+        var oldName = _supplierName;
+        try
+        {
+            var buyRepo = App.ServiceProvider.GetRequiredService<IBuyRepository>();
+            var arrearRepo = App.ServiceProvider.GetRequiredService<IArrearageRepository>();
+            var dbFactory = App.ServiceProvider.GetRequiredService<IDbConnectionFactory>();
+            using var db = await dbFactory.CreateAsync();
+            await using var txn = db.BeginTransaction();
+
+            await buyRepo.UpdateBillSupplierAsync(_sn, newSid, txn);
+            await arrearRepo.UpdateBidBySnAsync(_sn, 1, newSid, txn);
+
+            await txn.CommitAsync();
+
+            _log.Information("采购单 {Sn} 供应商由 {OldSupplier}({OldSid}) 修改为 {NewSupplier}({NewSid})，操作员 {Operator}",
+                _sn, oldName, oldSid, newName, newSid, App.CurrentUser?.Name ?? "");
+
+            _supplierSid = newSid;
+            _supplierName = newName;
+            txtPartner.Text = newName;
+            SupplierChanged?.Invoke();
+            MessageBox.Show("供应商已修改，关联应付账目已同步", "成功", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            _log.Error(ex, "采购单 {Sn} 修改供应商失败", _sn);
+            MessageBox.Show($"修改供应商失败: {ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
 
     protected override void OnKeyDown(KeyEventArgs e)
     {

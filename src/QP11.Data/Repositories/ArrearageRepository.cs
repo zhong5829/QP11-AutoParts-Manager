@@ -364,6 +364,17 @@ public class ArrearageRepository : IArrearageRepository
         return result;
     }
 
+    /// <summary>按单号和类型更新欠款记录归属（单据详情修改供应商/客户用）</summary>
+    public async Task<int> UpdateBidBySnAsync(string sn, int type, string bid, IDbTransaction? transaction = null)
+    {
+        var db = transaction?.Connection ?? await CreateConnectionAsync();
+        var result = await db.ExecuteAsync(
+            "UPDATE arrearage SET bid=@Bid WHERE sn=@Sn AND type=@Type",
+            new { Bid = bid, Sn = sn, Type = type }, transaction);
+        if (transaction == null) db.Dispose();
+        return result;
+    }
+
     /// <summary>
     /// 按类型和日期范围查询欠款列表（含退货取反和未付金额计算）
     /// 正常单：je=total, charge=charge, owe=total-charge

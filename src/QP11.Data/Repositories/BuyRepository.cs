@@ -177,6 +177,17 @@ public class BuyRepository : IBuyRepository
             "UPDATE bill_buy SET memo=@Memo WHERE sn=@Sn", new { Memo = memo, Sn = sn });
     }
 
+    /// <summary>仅更新采购单供应商编号（单据详情修改供应商用）</summary>
+    public async Task<int> UpdateBillSupplierAsync(string sn, string supplierSid, IDbTransaction? transaction = null)
+    {
+        var db = transaction?.Connection ?? await CreateConnectionAsync();
+        var result = await db.ExecuteAsync(
+            "UPDATE bill_buy SET supplier=@Supplier WHERE sn=@Sn",
+            new { Supplier = supplierSid, Sn = sn }, transaction);
+        if (transaction == null) db.Dispose();
+        return result;
+    }
+
     /// <summary>仅更新采购明细行备注（明细清单窗口回车保存用，不做整单覆盖）</summary>
     public async Task<int> UpdateDetailMemoAsync(long id, string? memo)
     {

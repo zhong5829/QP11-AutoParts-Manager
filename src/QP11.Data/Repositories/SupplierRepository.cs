@@ -42,7 +42,7 @@ public class SupplierRepository : ISupplierRepository
         using var db = await CreateConnectionAsync();
         return await db.QueryAsync<SupplierInfor>(
             @"SELECT * FROM supplier_infor
-              WHERE (name LIKE @Kw OR tel LIKE @Kw OR mobile LIKE @Kw OR sid LIKE @Kw) ORDER BY sid",
+              WHERE (name LIKE @Kw OR tel LIKE @Kw OR mobile LIKE @Kw OR sid LIKE @Kw OR name_py LIKE @Kw) ORDER BY sid",
             new { Kw = $"%{keyword}%" });
     }
 

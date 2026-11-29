@@ -33,6 +33,9 @@ public interface IArrearageRepository : IRepository<Arrearage>
     /// </summary>
     Task<int> DeleteBySnAsync(string sn, IDbTransaction? transaction = null);
 
+    /// <summary>按单号和类型更新欠款记录归属（单据详情修改供应商/客户用）</summary>
+    Task<int> UpdateBidBySnAsync(string sn, int type, string bid, IDbTransaction? transaction = null);
+
     /// <summary>
     /// 按类型和日期范围查询欠款列表（含退货取反和未付金额计算）
     /// </summary>

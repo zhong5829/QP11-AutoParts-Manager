@@ -23,9 +23,8 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _unprintedTimer;
     private readonly Dictionary<string, TabItem> _openTabs = new();
 
-    /// <summary>未打印单据提醒去重：记录「今天已提醒过的单号」，仅在出现新未打印单号时才再次弹窗</summary>
-    private readonly HashSet<string> _remindedUnprintedSns = new();
-    private DateTime _remindedUnprintedDate = DateTime.MinValue;
+    /// <summary>未打印单据 18 点提醒标记：记录当天是否已弹过定时提醒（每台机器各自弹一次，跨天自动重置）</summary>
+    private DateTime _unprintedRemindedDate = DateTime.MinValue;
     private VinQueryWindow? _vinQueryWindow;
 
     public UserInfor? CurrentUser => _currentUser;
@@ -44,10 +43,11 @@ public partial class MainWindow : Window
         _remindTimer.Tick += async (s, e) => await CheckMemoRemindersAsync();
         _remindTimer.Start();
 
-        // 未打印单据检测：每 2 分钟扫描一次（计数 + 弹窗提醒），全店当天范围，本机按单号集合去重
+        // 未打印单据检测：每 2 分钟扫描一次刷新状态栏计数；弹窗改为每天 18 点后定时提醒一次（当天仅弹一次）
         _unprintedTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(2) };
         _unprintedTimer.Tick += async (s, e) => await CheckUnprintedRemindersAsync();
         _unprintedTimer.Start();
+        _ = CheckUnprintedRemindersAsync(); // 启动即扫描：覆盖 18 点后启动的补弹，并让计数立刻显示
 
         KeyDown += MainWindow_KeyDown;
     }
@@ -653,35 +653,25 @@ public partial class MainWindow : Window
 
     /// <summary>
     /// 未打印单据扫描：全店当天未打印的销售单/退货单。
-    /// 状态栏常驻计数始终反映当天未打印数量；弹窗则当天首次命中弹一次，
-    /// 之后仅在出现「新的」未打印单号时才再弹，避免反复骚扰。
+    /// 状态栏常驻计数每 2 分钟刷新；定时弹窗改为每天 18 点后提醒一次（当天仅弹一次，
+    /// 每台机器各自弹各自记，18 点后启动程序的机器当天首次扫描时补弹）。
     /// </summary>
     private async Task CheckUnprintedRemindersAsync()
     {
         try
         {
-            // 跨天时清空当日已提醒记录，使新的一天重新提醒
-            var today = DateTime.Today;
-            if (_remindedUnprintedDate != today)
-            {
-                _remindedUnprintedDate = today;
-                _remindedUnprintedSns.Clear();
-            }
-
             var printLogService = App.ServiceProvider.GetRequiredService<PrintLogService>();
             var unprinted = await printLogService.GetUnprintedTodayAsync();
 
-            // 常驻计数：无论是否弹窗都要刷新（未补打的单据即使不再弹窗也能被看到）
+            // 常驻计数：无论是否弹窗都要刷新（未补打的单据始终能被看到）
             UpdateUnprintedIndicator(unprinted.Count);
 
-            if (unprinted.Count == 0) return;
+            // 18 点定时提醒：当前时间 ≥ 18:00、当天未弹过、且有未打印单据时弹一次
+            var today = DateTime.Today;
+            if (DateTime.Now.Hour < 18) return;
+            if (unprinted.Count == 0 || _unprintedRemindedDate == today) return;
 
-            var fresh = unprinted.Where(b => !string.IsNullOrEmpty(b.Sn) && !_remindedUnprintedSns.Contains(b.Sn!)).ToList();
-            if (fresh.Count == 0) return;
-
-            foreach (var b in fresh)
-                _remindedUnprintedSns.Add(b.Sn!);
-
+            _unprintedRemindedDate = today;
             var dialog = new UnprintedBillRemindDialog(unprinted) { Owner = this };
             dialog.Show(); // 非模态，不阻塞主窗口操作
         }

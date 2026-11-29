@@ -40,9 +40,12 @@
                 <TextBlock Grid.Column="2" Text="日期:" VerticalAlignment="Center" Margin="10,4,4,4"/>
                 <TextBox Grid.Column="3" x:Name="txtDate" IsReadOnly="True" Background="#F5F5F5" Margin="2"/>
 
-                <TextBlock Grid.Row="1" Text="客户/供应商:" VerticalAlignment="Center" Margin="4"/>
-                <TextBox Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="3" x:Name="txtPartner"
+                <TextBlock x:Name="lblPartner" Grid.Row="1" Text="客户/供应商:" VerticalAlignment="Center" Margin="4"/>
+                <TextBox Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" x:Name="txtPartner"
                          IsReadOnly="True" Background="#F5F5F5" Margin="2"/>
+                <Button x:Name="btnChangeSupplier" Grid.Row="1" Grid.Column="3" Content="修改供应商"
+                        Width="90" Height="24" Margin="2" HorizontalAlignment="Right"
+                        Visibility="Collapsed" Click="BtnChangeSupplier_Click"/>
 
                 <TextBlock Grid.Row="2" Text="业务员:" VerticalAlignment="Center" Margin="4"/>
                 <TextBox Grid.Row="2" Grid.Column="1" x:Name="txtWorker" IsReadOnly="True" Background="#F5F5F5" Margin="2"/>

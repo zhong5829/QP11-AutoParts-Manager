@@ -20,6 +20,9 @@ public interface IBuyRepository : IRepository<BillBuy>
     Task<int> UpdateBillStatusAsync(string sn, int flag, IDbTransaction? transaction = null);
     /// <summary>仅更新采购单头备注（明细清单窗口回车保存用）</summary>
     Task<int> UpdateBillMemoAsync(string sn, string? memo);
+
+    /// <summary>仅更新采购单供应商编号（单据详情修改供应商用）</summary>
+    Task<int> UpdateBillSupplierAsync(string sn, string supplierSid, IDbTransaction? transaction = null);
     /// <summary>仅更新采购明细行备注（明细清单窗口回车保存用）</summary>
     Task<int> UpdateDetailMemoAsync(long id, string? memo);
     Task<IEnumerable<dynamic>> GetBuyDetailsByPartIdAsync(long partid);

@@ -505,6 +505,8 @@ public partial class SellEditDialog : Window
         if (string.IsNullOrEmpty(sn)) return;
 
         var win = new OrderDetailWindow(sn, OrderType.Buy);
+        // 详情窗口内修改供应商后，立即刷新进货历史列表的供应商名称
+        win.SupplierChanged += () => { if (IsLoaded) LoadBuyHistoryAsync(); };
         win.Owner = this;
         win.Show();
     }
