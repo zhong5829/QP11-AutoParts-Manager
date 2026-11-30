@@ -148,7 +148,9 @@ public static class WebPrintService
 
     /// <summary>
     /// 静默打印 B 端传来的 XPS 文件（标签打印网关），供 /printer/print-file 网络打印接口调用。
-    /// 纸张尺寸与份数（标签重复）已包含在 XPS 文档内，直接输出到指定打印机，不登记打印状态。
+    /// 份数（标签重复）已包含在 XPS 文档内，不登记打印状态。
+    /// 纸张尺寸按文档首页尺寸设置 PageMediaSize——与桌面端 LabelPrintHelper.Print 行为一致，
+    /// 否则打印机驱动用默认纸张渲染导致标签排版错位。
     /// 返回 null 表示成功。
     /// </summary>
     public static string? SilentPrintFile(string printerName, string xpsFilePath)
@@ -159,8 +161,15 @@ public static class WebPrintService
             using var xpsDoc = new System.Windows.Xps.Packaging.XpsDocument(xpsFilePath, System.IO.FileAccess.Read);
             var seq = xpsDoc.GetFixedDocumentSequence()
                       ?? throw new InvalidOperationException("XPS 文档内容无效");
+            var paginator = seq.DocumentPaginator;
+            var pageSize = paginator.GetPage(0).Size;
+
+            var ticket = queue.DefaultPrintTicket.Clone();
+            ticket.CopyCount = 1;
+            ticket.PageMediaSize = new PageMediaSize(pageSize.Width, pageSize.Height);
+
             var writer = PrintQueue.CreateXpsDocumentWriter(queue);
-            writer.Write(seq.DocumentPaginator);
+            writer.Write(paginator, ticket);
             return null;
         }
         catch (Exception ex)

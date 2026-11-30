@@ -4,6 +4,7 @@ using System.IO;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Documents;
@@ -61,12 +62,29 @@ public static class RemotePrintHelper
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         request.Headers.Add(QP11.WebApi.Services.PrintApiAuth.HeaderName, QP11.WebApi.Services.PrintApiAuth.Key);
         var response = await _http.SendAsync(request);
+
+        // 打印服务器返回 HTML（如旧版本程序把未知路由兜底到 index.html）说明对方未部署网络打印接口
+        var contentType = response.Content.Headers.ContentType?.MediaType ?? "";
+        if (contentType.Contains("text/html", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("打印服务器程序版本过旧（未包含网络打印接口），请先将 A 电脑程序升级到 2.2.44 以上");
+
         var json = await response.Content.ReadAsStringAsync();
         if (!response.IsSuccessStatusCode)
             throw new InvalidOperationException(ExtractError(json, response, "获取打印机列表失败"));
 
-        var doc = JsonSerializer.Deserialize<PrinterListResponse>(json);
-        return doc?.Printers ?? new List<string>();
+        PrinterListResponse? doc;
+        try
+        {
+            doc = JsonSerializer.Deserialize<PrinterListResponse>(json);
+        }
+        catch
+        {
+            throw new InvalidOperationException("打印服务器返回数据异常，请确认 A 电脑程序已升级到 2.2.44 以上");
+        }
+        if (doc?.Printers == null)
+            throw new InvalidOperationException("打印服务器未返回打印机列表，请确认 A 电脑程序已升级到 2.2.44 以上");
+
+        return doc.Printers;
     }
 
     /// <summary>
@@ -194,6 +212,12 @@ public static class RemotePrintHelper
             };
             request.Headers.Add(QP11.WebApi.Services.PrintApiAuth.HeaderName, QP11.WebApi.Services.PrintApiAuth.Key);
             var response = await _http.SendAsync(request);
+
+            // 旧版本打印服务器把未知路由兜底到 index.html（HTTP 200），必须识别为版本过旧而非打印成功
+            var contentType = response.Content.Headers.ContentType?.MediaType ?? "";
+            if (contentType.Contains("text/html", StringComparison.OrdinalIgnoreCase))
+                return "打印服务器程序版本过旧（未包含网络打印接口），请先将 A 电脑程序升级到 2.2.44 以上";
+
             var json = await response.Content.ReadAsStringAsync();
             if (response.IsSuccessStatusCode) return null;
             return ExtractError(json, response, "打印服务器返回错误");
@@ -222,11 +246,15 @@ public static class RemotePrintHelper
 
     private class ErrorResponse
     {
+        // 服务端匿名对象序列化为小写 "error"，需显式指定名称（默认反序列化大小写敏感）
+        [JsonPropertyName("error")]
         public string? Error { get; set; }
     }
 
     private class PrinterListResponse
     {
+        // 服务端匿名对象序列化为小写 "printers"，需显式指定名称（默认反序列化大小写敏感）
+        [JsonPropertyName("printers")]
         public List<string> Printers { get; set; } = new();
     }
 }
