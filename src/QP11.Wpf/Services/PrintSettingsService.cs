@@ -27,6 +27,29 @@ public class PrintSettings
 {
     public BillPrintSettings BillPrint { get; set; } = new();
     public PagePrintSettings PagePrint { get; set; } = new();
+    public RemotePrintSettings RemotePrint { get; set; } = new();
+}
+
+/// <summary>
+/// 网络打印设置：本机作为客户端，把打印任务发往打印服务器（A 电脑）执行。
+/// ServerMode 与 Enabled 独立：打印服务器（A 电脑）勾选 ServerMode，客户端（B 电脑）勾选 Enabled。
+/// </summary>
+public class RemotePrintSettings
+{
+    /// <summary>启用网络打印（本机打印任务发往打印服务器）</summary>
+    public bool Enabled { get; set; } = false;
+
+    /// <summary>本机作为打印服务器：程序启动时自动开启 Web 服务，供其他电脑调用打印</summary>
+    public bool ServerMode { get; set; } = false;
+
+    /// <summary>打印服务器地址，如 http://192.168.2.10:5000</summary>
+    public string ServerUrl { get; set; } = "";
+
+    /// <summary>打印服务器上的单据打印机名称（空则用服务器默认打印机）</summary>
+    public string BillPrinterName { get; set; } = "";
+
+    /// <summary>打印服务器上的标签打印机名称（空则用服务器默认打印机）</summary>
+    public string LabelPrinterName { get; set; } = "";
 }
 
 public class BillPrintSettings

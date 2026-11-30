@@ -14,6 +14,7 @@ using QP11.Data.Infrastructure;
 using QP11.Data.Repositories;
 using QP11.Services;
 using QP11.Services.Update;
+using QP11.Wpf.Services;
 using QP11.Wpf.ViewModels;
 using QP11.Wpf.Views;
 using Serilog;
@@ -296,6 +297,20 @@ public partial class App : Application
                 ShutdownMode = ShutdownMode.OnMainWindowClose;
                 main.Show();
                 Log.Information("主窗口已显示");
+
+                // 打印服务器模式：本机勾选了「本机作为打印服务器」时自动开启 Web 服务（供网络打印客户端调用）
+                try
+                {
+                    if (PrintSettingsService.Load().RemotePrint.ServerMode && !WebServiceIsRunning)
+                    {
+                        StartWebServer();
+                        Log.Information("打印服务器模式：Web 服务已自动启动");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log.Warning(ex, "打印服务器模式自动启动 Web 服务失败");
+                }
 
                 // 异步检查更新，不阻塞启动
                 _ = CheckUpdateAsync();

@@ -378,6 +378,7 @@ public partial class MainWindow : Window
             "78" => new WindowHostControl("权限管理", () => new RolePermissionWindow()),
             "7f" => new WindowHostControl("系统参数设置", () => new SettingsWindow(App.ServiceProvider.GetRequiredService<IDatabaseInfoService>())),
             "r5" => new WindowHostControl("单据打印设置", () => new BillPrintSettingsWindow()),
+            "r7" => new WindowHostControl("网络打印设置", () => new NetworkPrintSettingsWindow()),
             "7e" => new WindowHostControl("打印设置", () => new PrintSetupWindow()),
             "r6" => new WindowHostControl("标签打印", () => new LabelPrintWindow(
                 App.ServiceProvider.GetRequiredService<IPartRepository>())),

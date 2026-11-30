@@ -131,12 +131,14 @@ public class Program
             });
         });
 
-        // Web端登录认证中间件：所有 /api/ 请求（除 /api/auth/* 外）需携带有效 Token
+        // Web端登录认证中间件：所有 /api/ 请求（除 /api/auth/*、/api/printer/* 外）需携带有效 Token
+        // /api/printer/* 为桌面客户端网络打印接口，使用 X-Print-Key 共享密钥自行鉴权
         app.Use(async (context, next) =>
         {
             var path = context.Request.Path.Value ?? "";
             if (path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase) &&
-                !path.StartsWith("/api/auth/", StringComparison.OrdinalIgnoreCase))
+                !path.StartsWith("/api/auth/", StringComparison.OrdinalIgnoreCase) &&
+                !path.StartsWith("/api/printer/", StringComparison.OrdinalIgnoreCase))
             {
                 var token = context.Request.Headers["Authorization"].ToString().Replace("Bearer ", "");
                 if (string.IsNullOrEmpty(token) || TokenStore.Get(token) == null)

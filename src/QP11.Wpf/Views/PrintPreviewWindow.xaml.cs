@@ -103,6 +103,8 @@ public partial class PrintPreviewWindow : Window
         LoadPrinters();
         LoadPrintSettings();
         BuildBillDocument();
+        // 网络打印模式：打印机下拉刷新为打印服务器的打印机列表（获取失败保留本机列表兜底）
+        if (RemotePrintHelper.IsEnabled) RefreshRemotePrintersAsync();
     }
 
     /// <summary>Esc 键关闭预览窗口</summary>
@@ -154,6 +156,37 @@ public partial class PrintPreviewWindow : Window
             cmbPrinter.SelectedIndex = 0;
 
         txtCopies.Text = settings.PagePrint.Copies.ToString();
+    }
+
+    /// <summary>网络打印模式：打印机下拉刷新为打印服务器的打印机列表（异步，失败保留本机列表）</summary>
+    private async void RefreshRemotePrintersAsync()
+    {
+        try
+        {
+            var printers = await RemotePrintHelper.GetServerPrintersAsync();
+            if (printers.Count == 0) return;
+
+            var preferred = PrintSettingsService.Load().RemotePrint.BillPrinterName;
+            cmbPrinter.Items.Clear();
+            foreach (var p in printers)
+                cmbPrinter.Items.Add(p);
+
+            for (int i = 0; i < cmbPrinter.Items.Count; i++)
+            {
+                if (cmbPrinter.Items[i]?.ToString() == preferred)
+                {
+                    cmbPrinter.SelectedIndex = i;
+                    break;
+                }
+            }
+            if (cmbPrinter.SelectedIndex < 0 && cmbPrinter.Items.Count > 0)
+                cmbPrinter.SelectedIndex = 0;
+        }
+        catch (Exception ex)
+        {
+            // 获取失败（服务器未开机等）保留本机打印机列表，用户打印时会询问回退本机
+            Serilog.Log.Warning(ex, "获取打印服务器打印机列表失败");
+        }
     }
 
     private void LoadPrintSettings()
@@ -483,6 +516,13 @@ public partial class PrintPreviewWindow : Window
         if (int.TryParse(txtCopies.Text, out var c) && c > 0)
             copies = c;
 
+        // 网络打印：单据打印发往打印服务器（对账单等 DataTable 打印仍走本机）
+        if (_billData != null && RemotePrintHelper.IsEnabled)
+        {
+            await PrintBillRemoteAsync(printerName, copies);
+            return;
+        }
+
         try
         {
             // 保存当前打印机选择和份数到设置
@@ -526,6 +566,60 @@ public partial class PrintPreviewWindow : Window
                 docReader.Document = null;
                 docReader.Document = doc;
             }
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"打印失败: {ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    /// <summary>
+    /// 网络打印单据：发送打印服务器执行（打印状态由服务器登记），失败询问回退本机打印。
+    /// 回退本机时使用本机打印设置中保存的打印机（为空取默认打印机），份数沿用本次输入。
+    /// </summary>
+    private async Task PrintBillRemoteAsync(string printerName, int copies)
+    {
+        var billData = _billData!;
+        var settings = PrintSettingsService.Load();
+        try
+        {
+            // 保存份数（打印机名为服务器打印机，不覆盖本机 PagePrint.PrinterName）
+            settings.PagePrint.Copies = copies;
+            PrintSettingsService.Save(settings);
+
+            var decision = await RemotePrintHelper.TryPrintBillRemotelyAsync(
+                billData.Sn ?? "", billData.BillType ?? "销售", printerName, copies);
+            if (decision == RemotePrintDecision.Cancelled) return;
+
+            if (decision == RemotePrintDecision.UseLocal)
+            {
+                // 回退本机打印
+                var printServer = new System.Printing.LocalPrintServer();
+                var localName = settings.PagePrint.PrinterName;
+                var queue = !string.IsNullOrEmpty(localName)
+                    ? printServer.GetPrintQueue(localName) ?? printServer.DefaultPrintQueue
+                    : printServer.DefaultPrintQueue;
+                if (queue == null)
+                    throw new InvalidOperationException($"未找到本机打印机: {localName}");
+
+                using (queue)
+                {
+                    var doc = BillDocumentBuilder.Build(billData,
+                        settings.BillPrint.GetColumns(billData.BillType ?? "销售"), settings);
+                    var ticket = queue.DefaultPrintTicket.Clone();
+                    ticket.CopyCount = copies;
+                    var writer = System.Printing.PrintQueue.CreateXpsDocumentWriter(queue);
+                    writer.Write(((IDocumentPaginatorSource)doc).DocumentPaginator, ticket);
+                }
+
+                // 本机打印由本机登记打印状态
+                await MarkPrintedAsync();
+            }
+            // RemoteDone：打印状态已由打印服务器登记，无需重复
+
+            // 本次打印已完成：还原零件编码/零件名原值，预览同步恢复为原始内容
+            RestoreOriginalValues();
+            BuildBillDocument();
         }
         catch (Exception ex)
         {

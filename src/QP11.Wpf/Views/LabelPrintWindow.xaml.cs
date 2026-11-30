@@ -103,6 +103,12 @@ public partial class LabelPrintWindow : Window
         LoadTemplates();       // 下拉选中会触发 SelectionChanged → RefreshPreview，此时 _uiReady=false 被跳过
         LoadPrinters();
         ApplyPrinterBinding();
+        // 网络打印模式：打印机下拉刷新为打印服务器的打印机列表（获取失败保留本机列表）
+        if (RemotePrintHelper.IsEnabled)
+        {
+            var labelPrinter = PrintSettingsService.Load().RemotePrint.LabelPrinterName;
+            RemotePrintHelper.RefreshPrinterComboAsync(cboPrinter, labelPrinter, ApplyPrinterBinding);
+        }
         _uiReady = true;
         LoadAsync();           // 直接加载首屏数据（WindowHostControl 托管下 Window 不触发 Loaded 事件）
     }
@@ -482,7 +488,7 @@ public partial class LabelPrintWindow : Window
         return list;
     }
 
-    private void BtnPrint_Click(object sender, RoutedEventArgs e)
+    private async void BtnPrint_Click(object sender, RoutedEventArgs e)
     {
         var printerName = cboPrinter.SelectedItem?.ToString();
         if (string.IsNullOrEmpty(printerName))
@@ -510,6 +516,29 @@ public partial class LabelPrintWindow : Window
                 MessageBox.Show("没有可打印的标签", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
+
+            // 网络打印：标签文档在本机渲染（模板/份数均在本机），XPS 发往打印服务器输出
+            if (RemotePrintHelper.IsEnabled)
+            {
+                var decision = await RemotePrintHelper.TryPrintLabelRemotelyAsync(
+                    doc, printerName, $"标签_{tpl.Name}_{DateTime.Now:HHmmss}.xps");
+                if (decision == RemotePrintDecision.Cancelled) return;
+                if (decision == RemotePrintDecision.RemoteDone)
+                {
+                    RestoreOriginalValues();
+                    MessageBox.Show($"已发送 {rows.Count} 张标签到打印服务器（{printerName}）", "提示");
+                    return;
+                }
+                // 回退本机打印：改用本机打印设置中的打印机（为空取默认打印机）
+                printerName = PrintSettingsService.Load().PagePrint.PrinterName
+                              ?? new System.Printing.LocalPrintServer().DefaultPrintQueue?.Name;
+                if (string.IsNullOrEmpty(printerName))
+                {
+                    MessageBox.Show("未找到本机可用打印机", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+                    return;
+                }
+            }
+
             LabelPrintHelper.Print(doc, printerName, tpl);
             // 本次打印已完成：还原本页修改的零件编码/配件名称
             RestoreOriginalValues();

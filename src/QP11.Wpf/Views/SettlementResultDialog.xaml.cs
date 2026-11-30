@@ -54,9 +54,22 @@ public static class SilentPrintHelper
     {
         var settings = PrintSettingsService.Load();
         var billType = billData.BillType ?? "销售";
-        var columns = settings.BillPrint.GetColumns(billType);
 
-        var doc = BillDocumentBuilder.Build(billData, columns, settings);
+        // 网络打印：单号方式发送到打印服务器渲染打印（格式以服务器为准），失败询问回退本机
+        if (RemotePrintHelper.IsEnabled)
+        {
+            var remoteCopies = settings.PagePrint.Copies > 0 ? settings.PagePrint.Copies : 1;
+            var decision = await RemotePrintHelper.TryPrintBillRemotelyAsync(
+                billData.Sn ?? "", billType, settings.RemotePrint.BillPrinterName, remoteCopies);
+            if (decision == RemotePrintDecision.RemoteDone) return;
+            if (decision == RemotePrintDecision.Cancelled)
+                throw new InvalidOperationException("已取消打印");
+            // UseLocal：回退本机打印机（本机打印设置的打印机，为空取默认打印机）
+        }
+
+        var billColumns = settings.BillPrint.GetColumns(billType);
+
+        var doc = BillDocumentBuilder.Build(billData, billColumns, settings);
         var paginator = ((System.Windows.Documents.IDocumentPaginatorSource)doc).DocumentPaginator;
 
         var printerName = settings.PagePrint.PrinterName;
