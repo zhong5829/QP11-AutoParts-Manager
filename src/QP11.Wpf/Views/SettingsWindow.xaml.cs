@@ -342,8 +342,8 @@ public partial class SettingsWindow : Window
         }
     }
 
-    /// <summary>查找 Hook DLL：已选路径 → 设置 → 机器人/程序目录 → 手动选择。</summary>
-    private string? ResolveHookDll()
+    /// <summary>查找 Hook DLL（不弹窗）：已选路径 → 设置 → 机器人/程序目录。</summary>
+    private string? FindHookDllQuiet()
     {
         if (!string.IsNullOrWhiteSpace(_hookDllPath) && File.Exists(_hookDllPath))
             return _hookDllPath;
@@ -365,6 +365,14 @@ public partial class SettingsWindow : Window
         };
         foreach (var c in candidates)
             if (!string.IsNullOrWhiteSpace(c) && File.Exists(c)) return c;
+        return null;
+    }
+
+    /// <summary>查找 Hook DLL：找不到时弹窗手动选择。</summary>
+    private string? ResolveHookDll()
+    {
+        var found = FindHookDllQuiet();
+        if (!string.IsNullOrWhiteSpace(found)) return found;
 
         var dlg = new OpenFileDialog
         {
@@ -608,9 +616,16 @@ public partial class SettingsWindow : Window
         public string PythonPath = "";
         public string PythonVersion = "";
         public List<string> MissingDeps = new();
+        // Hook 架构相关
+        public bool HookBackendExists;
+        public bool ImageDecoderExists;
+        public bool VersionDllExists;
+        public bool HookMarkersReady = true;
+        public string HookMarkerNote = "";
 
         public bool AllOk => ScriptExists && RequirementsExists && ExampleConfigExists
-                             && ConfigExists && ApiKeyMatch && BaseUrlSet && PythonOk && MissingDeps.Count == 0;
+                             && ConfigExists && ApiKeyMatch && BaseUrlSet && PythonOk && MissingDeps.Count == 0
+                             && HookBackendExists && ImageDecoderExists && VersionDllExists && HookMarkersReady;
     }
 
     /// <summary>读取 bot/config.json 顶层对象；文件缺失或解析失败返回 null</summary>
@@ -691,6 +706,26 @@ public partial class SettingsWindow : Window
         r.ScriptExists = File.Exists(Path.Combine(dir, "wechat_vin_bot.py"));
         r.RequirementsExists = File.Exists(Path.Combine(dir, "requirements.txt"));
         r.ExampleConfigExists = File.Exists(Path.Combine(dir, "config.example.json"));
+        // Hook 架构：后端、图片解密脚本、注入用 DLL、原图重放标记
+        r.HookBackendExists = File.Exists(Path.Combine(dir, "wx_backend", "hook_backend.py"));
+        r.ImageDecoderExists = File.Exists(Path.Combine(dir, "tools", "decode_wechat_image.py"));
+        r.VersionDllExists = FindHookDllQuiet() != null;
+        var wechatExe = ResolveWeChatExe(showError: false);
+        var clientDir = string.IsNullOrWhiteSpace(wechatExe)
+            ? "" : Path.GetDirectoryName(wechatExe) ?? "";
+        if (string.IsNullOrWhiteSpace(clientDir))
+        {
+            r.HookMarkersReady = true;
+            r.HookMarkerNote = "未配置微信客户端目录，注入后生效";
+        }
+        else
+        {
+            var markers = new[] { "hook-vuprobe.on", "hook-cdn-replay.on", "hook-cdn-replay.dir" };
+            var missing = markers.Where(m => !File.Exists(Path.Combine(clientDir, m))).ToList();
+            r.HookMarkersReady = missing.Count == 0;
+            r.HookMarkerNote = r.HookMarkersReady
+                ? clientDir : "缺少 " + string.Join("、", missing);
+        }
 
         var cfg = ReadBotConfigJson(dir);
         r.ConfigExists = cfg != null;
@@ -748,6 +783,10 @@ public partial class SettingsWindow : Window
         Row(r.ScriptExists, "机器人脚本 wechat_vin_bot.py");
         Row(r.RequirementsExists, "依赖清单 requirements.txt");
         Row(r.ExampleConfigExists, "配置模板 config.example.json");
+        Row(r.HookBackendExists, "Hook 后端 wx_backend/hook_backend.py");
+        Row(r.ImageDecoderExists, "图片解密脚本 tools/decode_wechat_image.py");
+        Row(r.VersionDllExists, "Hook 注入程序 version.dll");
+        Row(r.HookMarkersReady, "原图重放标记（" + r.HookMarkerNote + "）");
         Row(r.ConfigExists, "机器人配置 config.json");
         Row(r.ApiKeyMatch, "接口密钥与桌面端一致");
         Row(r.BaseUrlSet, "机器人服务地址 qp11.base_url");
@@ -780,6 +819,12 @@ public partial class SettingsWindow : Window
             if (!r.ScriptExists || !r.RequirementsExists)
             {
                 MessageBox.Show("机器人脚本或依赖清单缺失，无法自动修复。\n请重新安装/更新程序（2.2.47 以上），安装包已内置 bot 目录。",
+                    "一键修复", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            if (!r.HookBackendExists || !r.ImageDecoderExists)
+            {
+                MessageBox.Show("机器人 Hook 后端或图片解密脚本缺失，无法自动修复。\n请重新安装/更新程序（安装包已内置 bot 目录）。",
                     "一键修复", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
@@ -828,6 +873,19 @@ public partial class SettingsWindow : Window
                     cfg.ToJsonString(new JsonSerializerOptions { WriteIndented = true }),
                     new UTF8Encoding(false));
                 txtCheckHint.Text = "配置已写入 config.json";
+            }
+
+            // 2.5) 原图重放标记缺失 → 按设置页的微信客户端目录补写
+            if (!r.HookMarkersReady)
+            {
+                var wechatExe = ResolveWeChatExe(showError: false);
+                var clientDir = string.IsNullOrWhiteSpace(wechatExe)
+                    ? "" : Path.GetDirectoryName(wechatExe) ?? "";
+                if (!string.IsNullOrWhiteSpace(clientDir))
+                {
+                    EnsureHookMarkers(clientDir);
+                    txtCheckHint.Text = "已补写原图重放标记";
+                }
             }
 
             // 3) 缺失依赖 → pip 自动安装（多镜像自动重试：单个镜像 403/超时时换下一个，可能数分钟）
