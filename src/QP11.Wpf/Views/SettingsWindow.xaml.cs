@@ -298,7 +298,10 @@ public partial class SettingsWindow : Window
             txtLlmBaseUrl.Text = section["Llm:BaseUrl"] ?? "";
             txtLlmModel.Text = section["Llm:Model"] ?? "";
             txtBotApiKey.Password = section["BotApiKey"] ?? "";
-            txtReplyTemplate.Text = section["ReplyTemplate"] ?? "";
+            // 回复模板为空时（客户机 appsettings.json 保留旧文件、缺 WechatBot 节或 ReplyTemplate 键）用默认模板兜底
+            txtReplyTemplate.Text = string.IsNullOrWhiteSpace(section["ReplyTemplate"])
+                ? QP11.WebApi.Services.WechatBotDefaults.ReplyTemplate
+                : section["ReplyTemplate"]!;
 
             chkEnhanceOcr.IsChecked = !bool.TryParse(section["Ocr:EnhanceSmallText"], out var ocrOn) || ocrOn;
             chkFitmentEnabled.IsChecked = bool.TryParse(section["Fitment:Enabled"], out var fitOn) && fitOn;

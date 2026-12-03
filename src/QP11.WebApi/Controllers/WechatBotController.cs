@@ -44,7 +44,10 @@ public class WechatBotController : ControllerBase
                 baseUrl = section["Llm:BaseUrl"] ?? "",
                 model = section["Llm:Model"] ?? ""
             },
-            replyTemplate = section["ReplyTemplate"] ?? "",
+            // 回复模板为空时（客户机 appsettings.json 缺 ReplyTemplate 键）用默认模板兜底
+            replyTemplate = string.IsNullOrWhiteSpace(section["ReplyTemplate"])
+                ? Services.WechatBotDefaults.ReplyTemplate
+                : section["ReplyTemplate"]!,
             ocr = new
             {
                 enhanceSmallText = !bool.TryParse(section["Ocr:EnhanceSmallText"], out var ocrOn) || ocrOn
