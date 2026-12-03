@@ -198,13 +198,15 @@ public static class WebPrintService
                ?? throw new InvalidOperationException($"未找到打印机: {printerName}");
     }
 
-    /// <summary>FlowDocument 输出到指定打印机（copies &gt; 0 时设置打印份数）</summary>
+    /// <summary>FlowDocument 输出到指定打印机（copies &gt; 0 时设置打印份数）。
+    /// 按文档页面尺寸设置 PageMediaSize——驱动默认纸张比文档更宽时内容会靠左锚定（web端打印偏左问题）</summary>
     private static void PrintDocument(FlowDocument doc, string? printerName, int copies)
     {
         var paginator = ((System.Windows.Documents.IDocumentPaginatorSource)doc).DocumentPaginator;
         using var queue = ResolveQueue(printerName);
         var ticket = queue.DefaultPrintTicket.Clone();
         ticket.CopyCount = copies > 0 ? copies : 1;
+        ticket.PageMediaSize = new PageMediaSize(paginator.PageSize.Width, paginator.PageSize.Height);
         var writer = PrintQueue.CreateXpsDocumentWriter(queue);
         writer.Write(paginator, ticket);
     }
