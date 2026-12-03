@@ -274,7 +274,16 @@ public partial class SettingsWindow : Window
 
     /// <summary>机器人 Python 依赖清单（与 bot/requirements.txt 保持一致）</summary>
     private static readonly string[] BotPythonDeps = { "httpx", "PIL", "numpy", "rapidocr", "onnxruntime", "pyautogui", "pyperclip" };
-    private const string PipMirror = "https://pypi.tuna.tsinghua.edu.cn/simple";
+
+    /// <summary>pip 安装镜像链：单个镜像 403/超时/限流时自动换下一个</summary>
+    private static readonly string[] PipMirrors =
+    {
+        "https://pypi.tuna.tsinghua.edu.cn/simple",
+        "https://mirrors.aliyun.com/pypi/simple/",
+        "https://mirrors.ustc.edu.cn/pypi/simple",
+        "https://pypi.org/simple",
+    };
+
     private const string DefaultBotBaseUrl = "http://127.0.0.1:5000";
 
     private sealed class BotSelfCheckResult
@@ -287,6 +296,8 @@ public partial class SettingsWindow : Window
         public bool BaseUrlSet;
         public bool PythonOk;
         public string PythonError = "";
+        public string PythonPath = "";
+        public string PythonVersion = "";
         public List<string> MissingDeps = new();
 
         public bool AllOk => ScriptExists && RequirementsExists && ExampleConfigExists
@@ -381,10 +392,23 @@ public partial class SettingsWindow : Window
         r.BaseUrlSet = cfg != null && !string.IsNullOrWhiteSpace(baseUrl);
 
         var python = string.IsNullOrWhiteSpace(txtPythonExe.Text) ? "python" : txtPythonExe.Text.Trim();
-        var (verOk, verOut) = await RunPythonAsync(python, "--version", dir, 15);
-        r.PythonOk = verOk;
-        if (!verOk) r.PythonError = verOut;
+        var (verOk, verOut) = await RunPythonAsync(python,
+            "-c \"import sys; print('PYEXE:' + sys.executable); print('VER:' + sys.version.split()[0])\"", dir, 15);
+        if (!verOk)
+        {
+            r.PythonOk = false;
+            r.PythonError = verOut;
+        }
         else
+        {
+            r.PythonOk = true;
+            // 记录自检实际使用的解释器：多 Python 环境下依赖装在别的环境会误报缺失，报告里显示路径便于定位
+            var exeLine = verOut.Split('\n').FirstOrDefault(l => l.StartsWith("PYEXE:"));
+            var verLine = verOut.Split('\n').FirstOrDefault(l => l.StartsWith("VER:"));
+            r.PythonPath = exeLine?["PYEXE:".Length..].Trim() ?? python;
+            r.PythonVersion = verLine?["VER:".Length..].Trim() ?? "";
+        }
+        if (r.PythonOk)
         {
             // 逐模块探测依赖（find_spec 不真正导入，速度快且不会因缺依赖报 ImportError）
             var mods = string.Join(",", BotPythonDeps);
@@ -416,7 +440,9 @@ public partial class SettingsWindow : Window
         Row(r.ConfigExists, "机器人配置 config.json");
         Row(r.ApiKeyMatch, "接口密钥与桌面端一致");
         Row(r.BaseUrlSet, "机器人服务地址 qp11.base_url");
-        Row(r.PythonOk, "Python 可执行" + (r.PythonOk ? "" : "（" + r.PythonError + "）"));
+        Row(r.PythonOk, "Python 可执行" + (r.PythonOk
+            ? $"：{r.PythonPath}（{r.PythonVersion}）——依赖安装到这个环境才有效"
+            : "（" + r.PythonError + "）"));
         sb.AppendLine(r.MissingDeps.Count == 0
             ? "[通过] Python 依赖完整"
             : $"[异常] 缺少 Python 依赖：{string.Join("、", r.MissingDeps)}");
@@ -493,18 +519,27 @@ public partial class SettingsWindow : Window
                 txtCheckHint.Text = "配置已写入 config.json";
             }
 
-            // 3) 缺失依赖 → pip 自动安装（可能数分钟）
+            // 3) 缺失依赖 → pip 自动安装（多镜像自动重试：单个镜像 403/超时时换下一个，可能数分钟）
             var python = string.IsNullOrWhiteSpace(txtPythonExe.Text) ? "python" : txtPythonExe.Text.Trim();
             if (r.MissingDeps.Count > 0)
             {
                 txtCheckHint.Text = $"正在安装缺失依赖（{string.Join("、", r.MissingDeps)}），可能需要几分钟...";
                 var reqPath = Path.Combine(dir, "requirements.txt");
-                var (ok, output) = await RunPythonAsync(python,
-                    $"-m pip install -r \"{reqPath}\" -i {PipMirror} --disable-pip-version-check", dir, 600);
+                var (ok, output) = (false, "");
+                var errors = new StringBuilder();
+                foreach (var mirror in PipMirrors)
+                {
+                    txtCheckHint.Text = $"正在安装缺失依赖（{string.Join("、", r.MissingDeps)}），镜像：{new Uri(mirror).Host}...";
+                    (ok, output) = await RunPythonAsync(python,
+                        $"-m pip install -r \"{reqPath}\" -i {mirror} --disable-pip-version-check", dir, 300);
+                    if (ok) break;
+                    errors.AppendLine($"[{new Uri(mirror).Host}] {output.Split('\n').FirstOrDefault(l => l.Contains("ERROR")) ?? output}");
+                    Serilog.Log.Warning("pip 镜像 {Mirror} 安装失败：{Output}", mirror, output);
+                }
                 if (!ok)
                 {
-                    MessageBox.Show($"依赖安装失败，请检查网络后重试。\n\n错误：{output}", "一键修复",
-                        MessageBoxButton.OK, MessageBoxImage.Error);
+                    MessageBox.Show($"依赖安装失败（所有镜像均失败），请检查客户机网络或代理设置后重试。\n\n{errors}",
+                        "一键修复", MessageBoxButton.OK, MessageBoxImage.Error);
                     return;
                 }
                 txtCheckHint.Text = "依赖安装完成，正在复查...";
