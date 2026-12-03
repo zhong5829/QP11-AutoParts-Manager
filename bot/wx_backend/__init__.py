@@ -1,19 +1,15 @@
 # -*- coding: utf-8 -*-
-"""微信后端抽象层：协议、注册表、后端选择与自动降级。
+"""微信后端抽象层：协议、注册表与后端选择。
 
-设计动机（见 wxauto_new_feasibility.md 第 9 节）：微信自动化没有官方 API，
-任何方案都面临版本升级失效风险，且已验证 wxauto/UIA 通道在新版微信
-4.1.12 上结构性失效、视觉方案为可行保底。因此把"微信层"（连接/收/发/定位）
-从业务逻辑中解耦：业务只面向 WeChatBackend 协议与 WeChatMessage 模型编程，
-具体实现（视觉、CDP 等）注册进注册表，由 create_backend 选择并
-在 auto 模式下自动降级。
+把"微信层"（连接/收/发）从业务逻辑中解耦：业务只面向 WeChatBackend
+协议与 WeChatMessage 模型编程；当前唯一实现为 mengyunqwq/wechat-hook
+（微信 PC 4.1.10.27），通过注册表由 create_backend 创建。
 
 用法::
 
     from wx_backend import create_backend
 
-    backend = create_backend("auto")      # 按注册优先级尝试，全部失败抛异常
-    backend = create_backend("visual")    # 显式指定，失败即抛（不降级）
+    backend = create_backend("hook", hook_config=cfg["hook"])
 """
 from __future__ import annotations
 
@@ -23,7 +19,6 @@ from .models import MessageType, WeChatMessage
 
 __all__ = [
     "BackendError",
-    "BackendConfigError",
     "BackendUnavailableError",
     "MessageType",
     "WeChatBackend",
@@ -40,26 +35,14 @@ class BackendError(RuntimeError):
 
 
 class BackendUnavailableError(BackendError):
-    """后端不可用（环境不支持/连接失败），可触发 auto 模式降级。"""
-
-
-class BackendConfigError(BackendError):
-    """后端运行环境不满足前置条件（如显示缩放不符标定）——重试无意义，
-    调用方应立即失败并向用户给出修复指引。与 BackendUnavailableError 的
-    「暂时不可用、可重试」语义相对：这一类是「环境配置错了，先改设置」。
-    auto 模式不把它当降级信号，原样向上传播。"""
+    """后端不可用（Hook 未启动/连接失败）。"""
 
 
 @runtime_checkable
 class WeChatBackend(Protocol):
     """微信后端协议。所有实现必须满足该接口（可经 isinstance 结构检查）。
 
-    name —— 后端标识（如 "visual" / "cdp"）
-
-    可选扩展（不在协议方法集中，bot 层用 hasattr 探测，缺省自动降级）：
-    - iter_unread_sessions() —— 仅迭代有新消息（未读红圈角标）的会话；
-      visual 后端实现（列表区红圈像素检测驱动），其它后端无此能力可不实现，
-      bot 层探测不到时走旧的"全量 iter_sessions + get_messages"路径。
+    name —— 后端标识（当前为 "hook"）
     """
 
     name: str
@@ -67,8 +50,8 @@ class WeChatBackend(Protocol):
     def connect(self) -> bool:
         """建立与微信的连接。成功返回 True。
 
-        环境不支持或连接失败应抛 BackendUnavailableError（携带可读原因，
-        供 auto 降级记录）；幂等——已连接时再次调用应直接返回 True。"""
+        环境不支持或连接失败应抛 BackendUnavailableError（携带可读原因）；
+        幂等——已连接时再次调用应直接返回 True。"""
         ...
 
     def iter_sessions(self) -> Iterator[str]:
@@ -76,22 +59,18 @@ class WeChatBackend(Protocol):
         ...
 
     def get_messages(
-        self, chat: str, limit: int | None = None, assume_switched: bool = False,
-        skip_bot: int = 0,
+        self, chat: str, limit: int | None = None, include_media: bool = False,
     ) -> list[WeChatMessage]:
         """返回会话 chat 的消息列表，全部转换为统一 WeChatMessage。
 
-        limit 限制条数（None=全部）；返回顺序（新→旧或旧→新）由实现
-        定义并在实现 docstring 中说明。
-
-        可选扩展（visual 后端实现，其它后端可忽略）：
-        assume_switched —— 同一处理事件里刚完成切换+读标题，跳过重切与标题重读；
-        skip_bot —— 跳过最近 N 条 bot 消息再定分析区上沿（占位回复剔除），
-        必须与本次 analyze_window 用同一个值。"""
+        limit 限制条数（None=全部）；include_media=True 时包含图片/语音等。
+        返回顺序由实现定义并在实现 docstring 中说明。
+        """
         ...
 
-    def send_text(self, chat: str, text: str) -> bool:
-        """向会话 chat 发送文本。成功返回 True。"""
+    def send_text(self, chat: str, text: str,
+                  at_wxids: list[str] | None = None) -> bool:
+        """向会话 chat 发送文本；at_wxids 非空时产生真正的 @ 提醒。"""
         ...
 
     def send_file(self, chat: str, file_path: str) -> bool:
@@ -99,7 +78,7 @@ class WeChatBackend(Protocol):
         ...
 
     def close(self) -> None:
-        """释放后端资源（窗口句柄/进程/连接）。可重复调用。"""
+        """释放后端资源（回调服务/连接）。可重复调用。"""
         ...
 
 
@@ -147,28 +126,26 @@ def _require_connected(inst: WeChatBackend, name: str) -> None:
 
 
 def _register_default_backends() -> None:
-    """注册内置后端（幂等：已注册同名后端时跳过）。
+    """注册内置后端（幂等）。
 
-    当前唯一内置后端为 visual（新版微信 4.1.12 上唯一可用通道）。
+    当前唯一内置后端：hook（mengyunqwq/wechat-hook，微信 4.1.10.27）。
     """
-    from . import visual_backend
-    if "visual" not in _REGISTRY:
-        visual_backend.register()
+    from . import hook_backend
+    if "hook" not in _REGISTRY:
+        hook_backend.register()
 
 
-# 模块导入即注册默认后端——create_backend("auto") 开箱即用。
+# 模块导入即注册默认后端——create_backend() 开箱即用。
 _register_default_backends()
 
 
 def create_backend(backend: str = "auto", **kwargs: Any) -> WeChatBackend:
     """创建并连接微信后端。
 
-    backend == "auto"：按注册优先级逐个尝试，第一个 connect 成功的后端胜出；
-    全部失败抛 BackendUnavailableError（聚合各后端失败原因）。
-    显式名称（如 "visual"）：只尝试该后端，失败即抛（不降级——用户明确指定）。
-
-    注意：auto 模式下仅 BackendUnavailableError 触发降级；实现抛出的其它
-    异常向上传播，避免实现缺陷被静默掩盖。kwargs 透传给后端构造器。"""
+    backend == "auto"（默认）：按注册优先级尝试，第一个 connect 成功的胜出；
+    全部失败抛 BackendUnavailableError。
+    显式名称（如 "hook"）：只尝试该后端，失败即抛。
+    kwargs 透传给后端构造器。"""
     if backend != "auto":
         entry = _REGISTRY.get(backend)
         if entry is None:

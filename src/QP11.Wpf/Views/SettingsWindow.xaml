@@ -120,6 +120,31 @@
                         </StackPanel>
                     </GroupBox>
 
+                    <GroupBox Header="微信客户端（Hook 注入）" Padding="8" Margin="0,10,0,0">
+                        <StackPanel Margin="6">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="90"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="客户端地址:" VerticalAlignment="Center" Margin="0,3"/>
+                                <TextBox x:Name="txtWeChatExe" Grid.Column="1" Margin="0,3"
+                                         ToolTip="Weixin.exe 完整路径，例如 D:\weixin\Weixin.exe"/>
+                                <Button Grid.Column="2" Content="浏览..." Width="60" Margin="6,3,0,3"
+                                        Click="BtnBrowseWeChatExe_Click"/>
+                            </Grid>
+                            <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                <Button x:Name="btnInjectHook" Content="一键注入 version.dll" Padding="10,3"
+                                        Click="BtnInjectHook_Click"/>
+                                <TextBlock x:Name="txtHookHint" VerticalAlignment="Center" Margin="8,0,0,0"
+                                           FontSize="11" Foreground="Gray"/>
+                            </StackPanel>
+                            <TextBlock TextWrapping="Wrap" FontSize="11" Foreground="Gray" Margin="0,4,0,0"
+                                       Text="程序目录已内置 version.dll，一键注入会直接使用，无需手动选择；注入前请先完全退出微信（含托盘）。已存在的 version.dll 会自动备份。启动机器人会自动带 Hook 参数启动微信。"/>
+                        </StackPanel>
+                    </GroupBox>
+
                     <GroupBox Header="图片识别 LLM（用于识别车架号图片）" Padding="8" Margin="0,10,0,0">
                         <Grid Margin="6">
                             <Grid.ColumnDefinitions>
@@ -168,15 +193,6 @@
                                 <Button Grid.Column="1" Content="生成" Width="60" Margin="6,0,0,0" Click="BtnGenerateBotKey_Click"/>
                             </Grid>
                         </Grid>
-                    </GroupBox>
-
-                    <GroupBox Header="OCR 识别" Padding="8" Margin="0,10,0,0">
-                        <StackPanel Margin="6">
-                            <CheckBox x:Name="chkEnhanceOcr" Margin="0,2"
-                                      Content="小字增强识别（标题 / 会话名 / 发送者名）"/>
-                            <TextBlock TextWrapping="Wrap" FontSize="11" Foreground="Gray" Margin="0,4,0,0"
-                                       Text="开启后，标题、会话列表、发送者名在普通识别失败时会自动放大 2 倍并增强对比度重试，识别更准但稍慢；消息正文不受影响。"/>
-                        </StackPanel>
                     </GroupBox>
 
                     <GroupBox Header="回复模板" Padding="8" Margin="0,10,0,0">

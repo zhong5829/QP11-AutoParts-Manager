@@ -4,7 +4,7 @@
 ; 自包含发布：已内置 .NET 8.0 运行时，无需预装环境
 
 #define MyAppName "QP11汽配管理系统"
-#define MyAppVersion "2.2.49"
+#define MyAppVersion "2.2.50"
 #define MyAppPublisher "QP11"
 #define MyAppURL "http://www.qp11.com/"
 #define MyAppExeName "QP11.Wpf.exe"
@@ -62,7 +62,7 @@ Source: "{#MyAppSourceDir}\appsettings.json"; DestDir: "{app}"; Flags: ignorever
 ; 保留用户配置文件：重新安装时若已存在则不覆盖（打印设置，运行时生成）
 Source: "{#MyAppSourceDir}\printsettings.json"; DestDir: "{app}"; Flags: ignoreversion onlyifdoesntexist skipifsourcedoesntexist
 ; 微信机器人 Python 服务：随安装包分发，排除运行时产物（用户配置 config.json 含密钥、缓存、日志、pid）
-Source: "bot\*"; DestDir: "{app}\bot"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "config.json,cache,cache\*,logs,logs\*,__pycache__*,*.pyc,run.pid"
+Source: "bot\*"; DestDir: "{app}\bot"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "config.json,cache,cache\*,logs,logs\*,data,data\*,__pycache__*,*.pyc,run.pid,STOP"
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"

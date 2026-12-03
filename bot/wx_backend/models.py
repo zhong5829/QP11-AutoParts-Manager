@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """统一微信消息模型。
 
-独立于具体后端实现（wxauto/UIA、视觉、CDP），所有后端必须把原始消息
-转换为本模型输出，上层业务只依赖本模型，不感知微信版本差异。
+独立于具体后端实现（当前为 mengyunqwq/wechat-hook），所有后端必须把
+原始消息转换为本模型输出，上层业务只依赖本模型，不感知微信版本差异。
 """
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ class MessageType(str, enum.Enum):
     IMAGE = "image"
     FILE = "file"
     VIDEO = "video"
+    VOICE = "voice"
     EMOJI = "emoji"
     TIME = "time"
     SYSTEM = "system"
@@ -45,4 +46,11 @@ class WeChatMessage:
     sender: str
     content: str
     type: MessageType
-    y: int | None = None  # 消息首行 y 坐标（消息区 1x 像素，visual 后端填；wxauto 后端为 None）
+
+    # ---- Hook 后端扩展 ----
+    sender_id: str = ""        # 发送者 wxid（用于真 @、稳定身份）
+    chat_id: str = ""          # 会话 id（群 roomid / 私聊 wxid）
+    media_path: str | None = None  # 媒体本地路径（后端已取好时填）
+    media_xml: str = ""        # 媒体消息原始 XML（CDN 地址等）
+    at_self: bool = False      # 是否 @ 了机器人（回调判定）
+    timestamp: int = 0         # 消息时间戳（秒）

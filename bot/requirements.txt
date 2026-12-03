@@ -1,8 +1,6 @@
-# 视觉后端依赖（wx_backend，来自 MIT 项目 小漓）
+# Hook 后端依赖（mengyunqwq/wechat-hook）
 httpx>=0.27.0
 pillow>=10.0
-numpy>=1.26
-rapidocr>=3.0
-onnxruntime>=1.16
-PyAutoGUI>=0.9.54
-pyperclip>=1.8
+zstandard>=0.22
+pycryptodome>=3.20
+av>=12.0

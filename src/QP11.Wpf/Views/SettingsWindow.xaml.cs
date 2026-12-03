@@ -40,6 +40,9 @@ public partial class SettingsWindow : Window
     private DispatcherTimer? _botStatusTimer;
     private bool _awaitingStart;
     private DateTime _startedAt;
+    private string _hookDllPath = "";
+    private const int DefaultHookApiPort = 30001;
+    private const int DefaultHookCallbackPort = 18998;
 
     private string BotSetting(string key)
         => App.ServiceProvider.GetRequiredService<IConfiguration>()[$"WechatBot:{key}"] ?? "";
@@ -57,7 +60,7 @@ public partial class SettingsWindow : Window
         txtPythonExe.Text = string.IsNullOrWhiteSpace(py) ? "python" : py;
 
         var saved = SavedWatchGroups();
-        LoadGroupCheckboxes(saved, new HashSet<string>(saved));
+        LoadGroupCheckboxes(saved.Select(v => new BotSession { Id = v, Name = v }), new HashSet<string>(saved));
 
         _botStatusTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
         _botStatusTimer.Tick += (_, _) => UpdateBotStatus();
@@ -65,17 +68,27 @@ public partial class SettingsWindow : Window
         UpdateBotStatus();
     }
 
-    /// <summary>重建群列表勾选框；checkedSet 中的名称默认勾选。</summary>
-    private void LoadGroupCheckboxes(IEnumerable<string> names, ISet<string> checkedSet)
+    private sealed class BotSession
+    {
+        public string Id = "";
+        public string Name = "";
+    }
+
+    /// <summary>重建群列表勾选框；Tag 存会话 id（群改名不受影响），界面显示群名。</summary>
+    private void LoadGroupCheckboxes(IEnumerable<BotSession> sessions, ISet<string> checkedSet)
     {
         pnlGroups.Children.Clear();
-        foreach (var name in names.Where(n => !string.IsNullOrWhiteSpace(n)).Distinct())
+        foreach (var s in sessions
+                     .Where(s => !string.IsNullOrWhiteSpace(s.Id))
+                     .GroupBy(s => s.Id, StringComparer.OrdinalIgnoreCase)
+                     .Select(g => g.First()))
         {
             pnlGroups.Children.Add(new CheckBox
             {
-                Content = name,
-                Tag = name,
-                IsChecked = checkedSet.Contains(name),
+                Content = string.IsNullOrWhiteSpace(s.Name) ? s.Id : s.Name,
+                Tag = s.Id,
+                // 兼容旧配置里存的是群名：名称也被勾选过就勾上
+                IsChecked = checkedSet.Contains(s.Id) || checkedSet.Contains(s.Name),
                 Margin = new Thickness(0, 2, 0, 2),
             });
         }
@@ -138,10 +151,51 @@ public partial class SettingsWindow : Window
         try
         {
             if (ResolveBotPaths() is not { } paths) return;
+
+            // 1) 微信客户端：填写地址优先，其次运行中的进程/常见安装路径
+            var wechatExe = ResolveWeChatExe(showError: true);
+            if (string.IsNullOrWhiteSpace(wechatExe)) return;
+            var clientDir = Path.GetDirectoryName(wechatExe);
+            if (string.IsNullOrWhiteSpace(clientDir)) return;
+
+            // 2) 未注入 version.dll 时，先提示注入
+            if (!File.Exists(Path.Combine(clientDir, "version.dll")))
+            {
+                var r = MessageBox.Show(
+                    $"客户端目录未发现 version.dll：\n{clientDir}\n\n是否现在一键注入？",
+                    "Hook 未注入", MessageBoxButton.YesNo, MessageBoxImage.Question);
+                if (r != MessageBoxResult.Yes || !InjectHook(clientDir)) return;
+            }
+
+            // 3) 同步 hook.client_dir 到机器人 config.json（文件队列需要）
+            var (apiPort, callbackPort) = HookPorts(paths.botDir);
+            SyncHookClientDir(paths.botDir, clientDir, apiPort, callbackPort);
+
+            // 4) 微信未运行时，带 Hook 参数启动
+            if (Process.GetProcessesByName("Weixin").Length == 0)
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = wechatExe,
+                    Arguments = $"StartPort={apiPort} RecvType=1 CallBackURL=http://127.0.0.1:{callbackPort}/recv",
+                    WorkingDirectory = clientDir,
+                    UseShellExecute = true,
+                });
+                txtHookHint.Text = $"已启动微信（端口 {apiPort}，回调 {callbackPort}）";
+                Serilog.Log.Information("已带 Hook 参数启动微信: {Exe} StartPort={Api} Callback={Cb}",
+                    wechatExe, apiPort, callbackPort);
+            }
+            else
+            {
+                txtHookHint.Text = "微信已在运行：请完全退出微信后重新点“启动机器人”（需带 Hook 参数启动）";
+                Serilog.Log.Warning("微信已在运行，跳过启动；请退出微信后重试以带 Hook 参数启动");
+            }
+
+            // 5) 启动机器人（Hook 暂时不可用时机器人会自动重试）
             var psi = new ProcessStartInfo
             {
                 FileName = paths.python,
-                Arguments = $"\"{paths.script}\"",
+                Arguments = $"-E \"{paths.script}\"",
                 WorkingDirectory = paths.botDir,
                 UseShellExecute = false,
                 CreateNoWindow = true,
@@ -149,7 +203,7 @@ public partial class SettingsWindow : Window
             Process.Start(psi);
             _awaitingStart = true;
             _startedAt = DateTime.Now;
-            txtGroupHint.Text = "启动中，等待初始化（首次 OCR 加载约数秒）...";
+            txtGroupHint.Text = "启动中，等待初始化...";
             Serilog.Log.Information("已启动微信机器人: {Dir}", paths.botDir);
             _ = Task.Delay(2000).ContinueWith(_ => Dispatcher.Invoke(UpdateBotStatus));
         }
@@ -157,6 +211,242 @@ public partial class SettingsWindow : Window
         {
             Serilog.Log.Error(ex, "启动微信机器人失败");
             MessageBox.Show($"启动失败：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private static readonly string[] CommonWeChatPaths =
+    {
+        @"D:\weixin\Weixin.exe",
+        @"C:\Program Files\Tencent\Weixin\Weixin.exe",
+        @"C:\Program Files (x86)\Tencent\Weixin\Weixin.exe",
+    };
+
+    /// <summary>解析微信客户端 exe：填写值 → 运行中进程 → 常见安装路径。</summary>
+    private string? ResolveWeChatExe(bool showError)
+    {
+        var text = txtWeChatExe.Text.Trim();
+        if (!string.IsNullOrWhiteSpace(text))
+        {
+            try
+            {
+                if (File.Exists(text)) return text;
+                var asDir = Path.Combine(text, "Weixin.exe");
+                if (File.Exists(asDir)) return asDir;
+            }
+            catch { /* 非法路径 */ }
+        }
+
+        foreach (var p in Process.GetProcessesByName("Weixin"))
+        {
+            try
+            {
+                var f = p.MainModule?.FileName;
+                if (!string.IsNullOrWhiteSpace(f) && File.Exists(f)) return f;
+            }
+            catch { /* 权限不足，忽略 */ }
+        }
+
+        foreach (var p in CommonWeChatPaths)
+            if (File.Exists(p)) return p;
+
+        if (showError)
+            MessageBox.Show("请先填写微信客户端地址（Weixin.exe 完整路径），或先启动微信后重试。",
+                "未找到微信客户端", MessageBoxButton.OK, MessageBoxImage.Warning);
+        return null;
+    }
+
+    private void BtnBrowseWeChatExe_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFileDialog
+        {
+            Title = "选择微信客户端（Weixin.exe）",
+            Filter = "微信客户端|Weixin.exe|可执行文件|*.exe",
+            CheckFileExists = true,
+        };
+        var current = txtWeChatExe.Text.Trim();
+        if (File.Exists(current)) dlg.InitialDirectory = Path.GetDirectoryName(current);
+        if (dlg.ShowDialog() == true) txtWeChatExe.Text = dlg.FileName;
+    }
+
+    private void BtnInjectHook_Click(object sender, RoutedEventArgs e)
+    {
+        var exe = ResolveWeChatExe(showError: true);
+        if (string.IsNullOrWhiteSpace(exe)) return;
+        var dir = Path.GetDirectoryName(exe);
+        if (string.IsNullOrWhiteSpace(dir)) return;
+        if (InjectHook(dir)) txtHookHint.Text = "注入成功，可点“启动机器人”";
+    }
+
+    /// <summary>把 version.dll 复制到微信客户端目录（已有文件先备份）。</summary>
+    private bool InjectHook(string clientDir)
+    {
+        if (Process.GetProcessesByName("Weixin").Length > 0)
+        {
+            MessageBox.Show("请先完全退出微信（含托盘图标）再注入。", "微信正在运行",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
+        var dll = ResolveHookDll();
+        if (string.IsNullOrWhiteSpace(dll)) return false;
+
+        var target = Path.Combine(clientDir, "version.dll");
+        try
+        {
+            if (!string.Equals(Path.GetFullPath(dll), Path.GetFullPath(target),
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                if (File.Exists(target))
+                {
+                    var backup = target + ".bak-" + DateTime.Now.ToString("yyyyMMddHHmmss");
+                    File.Copy(target, backup, overwrite: true);
+                    Serilog.Log.Information("已备份旧 version.dll: {Backup}", backup);
+                }
+                File.Copy(dll, target, overwrite: true);
+            }
+            Serilog.Log.Information("Hook DLL 已注入: {Dll} -> {Target}", dll, target);
+            EnsureHookMarkers(clientDir);
+            MessageBox.Show($"注入成功：\n{target}", "提示",
+                MessageBoxButton.OK, MessageBoxImage.Information);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Serilog.Log.Error(ex, "注入 Hook DLL 失败");
+            MessageBox.Show($"注入失败：{ex.Message}\n\n请确认微信已完全退出；若微信安装在 Program Files，请以管理员身份运行本程序。",
+                "注入失败", MessageBoxButton.OK, MessageBoxImage.Error);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 写入原图重放所需的标记文件，目录跟随用户设置的微信客户端目录，不写死盘符：
+    /// hook-vuprobe.on 装探针钩子、hook-cdn-replay.on 开原图重放、
+    /// hook-cdn-replay.dir 指定重放输出目录（&lt;客户端目录&gt;\cdndl-replay）。
+    /// .dir 由 Hook 按 ANSI 路径读取，这里按系统活动代码页写字节，中文目录也能用。
+    /// </summary>
+    private void EnsureHookMarkers(string clientDir)
+    {
+        try
+        {
+            File.WriteAllText(Path.Combine(clientDir, "hook-vuprobe.on"), "");
+            File.WriteAllText(Path.Combine(clientDir, "hook-cdn-replay.on"), "");
+            var replayDir = Path.Combine(clientDir, "cdndl-replay");
+            Directory.CreateDirectory(replayDir);
+            File.WriteAllBytes(Path.Combine(clientDir, "hook-cdn-replay.dir"),
+                Encoding.GetEncoding(0).GetBytes(replayDir));
+            Serilog.Log.Information("Hook 原图重放标记已写入: {Dir}", replayDir);
+        }
+        catch (Exception ex)
+        {
+            Serilog.Log.Warning(ex, "写入 Hook 原图重放标记失败");
+        }
+    }
+
+    /// <summary>查找 Hook DLL：已选路径 → 设置 → 机器人/程序目录 → 手动选择。</summary>
+    private string? ResolveHookDll()
+    {
+        if (!string.IsNullOrWhiteSpace(_hookDllPath) && File.Exists(_hookDllPath))
+            return _hookDllPath;
+        var saved = BotSetting("HookDllPath");
+        if (!string.IsNullOrWhiteSpace(saved) && File.Exists(saved))
+            return saved;
+
+        var botDir = txtBotDir.Text.Trim();
+        // 优先程序目录（随发布内置），其次机器人目录，最后当前工作目录
+        var candidates = new[]
+        {
+            Path.Combine(AppContext.BaseDirectory, "version.dll"),
+            Path.Combine(AppContext.BaseDirectory, "hook", "version.dll"),
+            Path.Combine(AppContext.BaseDirectory, "bot", "version.dll"),
+            string.IsNullOrWhiteSpace(botDir) ? "" : Path.Combine(botDir, "version.dll"),
+            string.IsNullOrWhiteSpace(botDir) ? "" : Path.Combine(botDir, "hook", "version.dll"),
+            string.IsNullOrWhiteSpace(Environment.CurrentDirectory) ? ""
+                : Path.Combine(Environment.CurrentDirectory, "version.dll"),
+        };
+        foreach (var c in candidates)
+            if (!string.IsNullOrWhiteSpace(c) && File.Exists(c)) return c;
+
+        var dlg = new OpenFileDialog
+        {
+            Title = "选择 Hook DLL（version.dll）",
+            Filter = "DLL 文件|*.dll|所有文件|*.*",
+            CheckFileExists = true,
+        };
+        if (dlg.ShowDialog() != true) return null;
+        _hookDllPath = dlg.FileName;
+        PersistHookDllPath(_hookDllPath);
+        return _hookDllPath;
+    }
+
+    /// <summary>把选中的 DLL 路径写回 appsettings.json，下次免重复选择。</summary>
+    private void PersistHookDllPath(string path)
+    {
+        try
+        {
+            var configPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "appsettings.json");
+            if (!File.Exists(configPath)) return;
+            var json = JsonNode.Parse(File.ReadAllText(configPath))?.AsObject() ?? new JsonObject();
+            if (json["WechatBot"] is not JsonObject section)
+            {
+                section = new JsonObject();
+                json["WechatBot"] = section;
+            }
+            section["HookDllPath"] = path;
+            File.WriteAllText(configPath, json.ToJsonString(new JsonSerializerOptions
+            {
+                WriteIndented = true,
+                TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver()
+            }), new UTF8Encoding(false));
+        }
+        catch (Exception ex)
+        {
+            Serilog.Log.Warning(ex, "保存 HookDllPath 失败");
+        }
+    }
+
+    /// <summary>从机器人 config.json 读取 Hook 端口，缺省 30001/18998。</summary>
+    private (int apiPort, int callbackPort) HookPorts(string botDir)
+    {
+        var apiPort = DefaultHookApiPort;
+        var callbackPort = DefaultHookCallbackPort;
+        var cfg = ReadBotConfigJson(botDir);
+        var baseUrl = cfg?["hook"]?["base_url"]?.ToString();
+        if (!string.IsNullOrWhiteSpace(baseUrl) &&
+            Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri) && uri.Port > 0)
+            apiPort = uri.Port;
+        if (int.TryParse(cfg?["hook"]?["callback_port"]?.ToString(), out var cb) && cb > 0)
+            callbackPort = cb;
+        return (apiPort, callbackPort);
+    }
+
+    /// <summary>把 hook.client_dir 写入机器人 config.json，确保文件队列可用。</summary>
+    private void SyncHookClientDir(string botDir, string clientDir, int apiPort, int callbackPort)
+    {
+        try
+        {
+            var path = Path.Combine(botDir, "config.json");
+            if (!File.Exists(path)) return;
+            var json = JsonNode.Parse(File.ReadAllText(path))?.AsObject() ?? new JsonObject();
+            if (json["hook"] is not JsonObject hook)
+            {
+                hook = new JsonObject();
+                json["hook"] = hook;
+            }
+            hook["client_dir"] = clientDir;
+            if (string.IsNullOrWhiteSpace(hook["base_url"]?.ToString()))
+                hook["base_url"] = $"http://127.0.0.1:{apiPort}";
+            if (string.IsNullOrWhiteSpace(hook["callback_port"]?.ToString()))
+                hook["callback_port"] = callbackPort;
+            File.WriteAllText(path, json.ToJsonString(new JsonSerializerOptions
+            {
+                WriteIndented = true,
+                TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver()
+            }), new UTF8Encoding(false));
+            Serilog.Log.Information("已同步 hook.client_dir={Dir} 到机器人配置", clientDir);
+        }
+        catch (Exception ex)
+        {
+            Serilog.Log.Warning(ex, "同步 hook.client_dir 失败");
         }
     }
 
@@ -215,13 +505,13 @@ public partial class SettingsWindow : Window
         if (ResolveBotPaths() is not { } paths) return;
 
         btnRefreshGroups.IsEnabled = false;
-        txtGroupHint.Text = "正在读取微信会话（截图 + OCR，约 3~8 秒）...";
+        txtGroupHint.Text = "正在读取微信会话...";
         try
         {
             var psi = new ProcessStartInfo
             {
                 FileName = paths.python,
-                Arguments = $"\"{paths.script}\" --probe --json",
+                Arguments = $"-E \"{paths.script}\" --probe --json",
                 WorkingDirectory = paths.botDir,
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
@@ -250,12 +540,31 @@ public partial class SettingsWindow : Window
             }
 
             var json = line["SESSIONS_JSON:".Length..].Trim();
-            var names = JsonSerializer.Deserialize<string[]>(json) ?? Array.Empty<string>();
+            var sessions = new List<BotSession>();
+            foreach (var node in JsonNode.Parse(json)?.AsArray() ?? new JsonArray())
+            {
+                if (node is JsonObject o)
+                {
+                    var id = o["id"]?.ToString() ?? "";
+                    if (string.IsNullOrWhiteSpace(id)) continue;
+                    sessions.Add(new BotSession { Id = id, Name = o["name"]?.ToString() ?? id });
+                }
+                else if (node is not null)
+                {
+                    // 兼容旧版脚本输出的纯字符串数组
+                    var s = node.ToString();
+                    if (!string.IsNullOrWhiteSpace(s)) sessions.Add(new BotSession { Id = s, Name = s });
+                }
+            }
 
             var keep = new HashSet<string>(CheckedGroups());
             foreach (var g in SavedWatchGroups()) keep.Add(g);
-            LoadGroupCheckboxes(names.Concat(keep), keep);
-            txtGroupHint.Text = $"已读取 {names.Length} 个会话；勾选要监听的群后点“保存”（机器人 1 分钟内应用）";
+            var known = new HashSet<string>(sessions.Select(s => s.Id), StringComparer.OrdinalIgnoreCase);
+            foreach (var k in keep.Where(k => !known.Contains(k)))
+                sessions.Add(new BotSession { Id = k, Name = k });
+
+            LoadGroupCheckboxes(sessions, keep);
+            txtGroupHint.Text = $"已读取 {sessions.Count} 个会话；勾选要监听的群后点“保存”（按会话 id 保存，群改名不影响监听）";
         }
         catch (Exception ex)
         {
@@ -273,7 +582,7 @@ public partial class SettingsWindow : Window
     #region 微信机器人一键自检与修复
 
     /// <summary>机器人 Python 依赖清单（与 bot/requirements.txt 保持一致）</summary>
-    private static readonly string[] BotPythonDeps = { "httpx", "PIL", "numpy", "rapidocr", "onnxruntime", "pyautogui", "pyperclip" };
+    private static readonly string[] BotPythonDeps = { "httpx", "PIL", "zstandard", "Crypto", "av" };
 
     /// <summary>pip 安装镜像链：单个镜像 403/超时/限流时自动换下一个</summary>
     private static readonly string[] PipMirrors =
@@ -392,8 +701,10 @@ public partial class SettingsWindow : Window
         r.BaseUrlSet = cfg != null && !string.IsNullOrWhiteSpace(baseUrl);
 
         var python = string.IsNullOrWhiteSpace(txtPythonExe.Text) ? "python" : txtPythonExe.Text.Trim();
+        // -E 忽略 PYTHONHOME/PYTHONPATH 等环境变量：主程序进程可能继承被污染的 PYTHON* 变量，
+        // 导致模块搜索路径被重定向、site-packages 全部探测不到（误报全缺）
         var (verOk, verOut) = await RunPythonAsync(python,
-            "-c \"import sys; print('PYEXE:' + sys.executable); print('VER:' + sys.version.split()[0])\"", dir, 15);
+            "-E -c \"import sys; print('PYEXE:' + sys.executable); print('VER:' + sys.version.split()[0])\"", dir, 15);
         if (!verOk)
         {
             r.PythonOk = false;
@@ -412,7 +723,7 @@ public partial class SettingsWindow : Window
         {
             // 逐模块探测依赖（find_spec 不真正导入，速度快且不会因缺依赖报 ImportError）
             var mods = string.Join(",", BotPythonDeps);
-            var cmd = $"-c \"import importlib.util as u; mods=['{mods}']; print('MISSING:' + ','.join(m for m in mods if u.find_spec(m) is None))\"";
+            var cmd = $"-E -c \"import importlib.util as u; mods=['{mods}']; print('MISSING:' + ','.join(m for m in mods if u.find_spec(m) is None))\"";
             var (depOk, depOut) = await RunPythonAsync(python, cmd, dir, 30);
             if (depOk)
             {
@@ -531,7 +842,7 @@ public partial class SettingsWindow : Window
                 {
                     txtCheckHint.Text = $"正在安装缺失依赖（{string.Join("、", r.MissingDeps)}），镜像：{new Uri(mirror).Host}...";
                     (ok, output) = await RunPythonAsync(python,
-                        $"-m pip install -r \"{reqPath}\" -i {mirror} --disable-pip-version-check", dir, 300);
+                        $"-E -m pip install -r \"{reqPath}\" -i {mirror} --disable-pip-version-check", dir, 300);
                     if (ok) break;
                     errors.AppendLine($"[{new Uri(mirror).Host}] {output.Split('\n').FirstOrDefault(l => l.Contains("ERROR")) ?? output}");
                     Serilog.Log.Warning("pip 镜像 {Mirror} 安装失败：{Output}", mirror, output);
@@ -574,6 +885,14 @@ public partial class SettingsWindow : Window
 
             chkWechatBotEnabled.IsChecked = bool.TryParse(section["Enabled"], out var enabled) && enabled;
 
+            txtWeChatExe.Text = section["WeChatExePath"] ?? "";
+            _hookDllPath = section["HookDllPath"] ?? "";
+            if (string.IsNullOrWhiteSpace(txtWeChatExe.Text))
+            {
+                var detected = ResolveWeChatExe(showError: false);
+                if (!string.IsNullOrWhiteSpace(detected)) txtWeChatExe.Text = detected;
+            }
+
             var provider = section["Llm:Provider"] ?? "qwen";
             cboLlmProvider.SelectedItem = null;
             foreach (var item in cboLlmProvider.Items)
@@ -596,7 +915,6 @@ public partial class SettingsWindow : Window
                 ? QP11.WebApi.Services.WechatBotDefaults.ReplyTemplate
                 : section["ReplyTemplate"]!;
 
-            chkEnhanceOcr.IsChecked = !bool.TryParse(section["Ocr:EnhanceSmallText"], out var ocrOn) || ocrOn;
             chkFitmentEnabled.IsChecked = bool.TryParse(section["Fitment:Enabled"], out var fitOn) && fitOn;
             txtFitmentBaseUrl.Text = section["Fitment:LinkBaseUrl"] ?? "";
             txtFitmentSecret.Text = section["Fitment:LinkSecret"] ?? "";
@@ -638,13 +956,8 @@ public partial class SettingsWindow : Window
             section["ReplyTemplate"] = txtReplyTemplate.Text;
             section["BotDir"] = txtBotDir.Text.Trim();
             section["PythonExe"] = txtPythonExe.Text.Trim();
-
-            if (section["Ocr"] is not JsonObject ocr)
-            {
-                ocr = new JsonObject();
-                section["Ocr"] = ocr;
-            }
-            ocr["EnhanceSmallText"] = chkEnhanceOcr.IsChecked == true;
+            section["WeChatExePath"] = txtWeChatExe.Text.Trim();
+            if (!string.IsNullOrWhiteSpace(_hookDllPath)) section["HookDllPath"] = _hookDllPath;
 
             if (section["Fitment"] is not JsonObject fitment)
             {
@@ -682,6 +995,27 @@ public partial class SettingsWindow : Window
                         botJson["qp11"] = qp11;
                     }
                     qp11["bot_api_key"] = txtBotApiKey.Password.Trim();
+
+                    // Hook 客户端目录同步给机器人（文件队列 hook-queue/ 依赖它）
+                    var wechatExe = ResolveWeChatExe(showError: false);
+                    if (!string.IsNullOrWhiteSpace(wechatExe))
+                    {
+                        var clientDir = Path.GetDirectoryName(wechatExe);
+                        if (!string.IsNullOrWhiteSpace(clientDir))
+                        {
+                            if (botJson["hook"] is not JsonObject hook)
+                            {
+                                hook = new JsonObject();
+                                botJson["hook"] = hook;
+                            }
+                            hook["client_dir"] = clientDir;
+                            if (string.IsNullOrWhiteSpace(hook["base_url"]?.ToString()))
+                                hook["base_url"] = $"http://127.0.0.1:{DefaultHookApiPort}";
+                            if (string.IsNullOrWhiteSpace(hook["callback_port"]?.ToString()))
+                                hook["callback_port"] = DefaultHookCallbackPort;
+                        }
+                    }
+
                     File.WriteAllText(botConfigPath, botJson.ToJsonString(new JsonSerializerOptions
                     {
                         WriteIndented = true,

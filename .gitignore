@@ -31,6 +31,10 @@ __pycache__/
 *.pyc
 bot/config.json
 bot/cache/
+bot/data/
+bot/run.pid
+bot/STOP
+bot/logs/
 bot/wx_backend/__pycache__/
 
 # ===== Tools 工具项目的构建产物 =====

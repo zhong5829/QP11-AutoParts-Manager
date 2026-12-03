@@ -25,7 +25,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
-    <Version>2.2.49</Version>
+    <Version>2.2.50</Version>
     <!-- 自包含发布：打包 .NET 运行时，目标机器无需预装 .NET -->
     <SelfContained>true</SelfContained>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
@@ -55,6 +55,12 @@
     </Content>
     <Content Include="Assets\carousel_3.png">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <!-- Hook DLL：随程序输出/发布一起分发，桌面端「一键注入」自动使用，无需手动选择 -->
+    <Content Include="..\..\bot\version.dll" Link="version.dll"
+             Condition="Exists('..\..\bot\version.dll')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
     </Content>
   </ItemGroup>
 

@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-QP11 微信群车架号机器人服务（视觉版）
+QP11 微信群车架号机器人服务（Hook 版）
 
-链路（不注入、不读数据库）：
-    微信 PC 4.x 窗口
-       ↓ PrintWindow 截图 + 本地 RapidOCR（wx_backend 视觉后端）
+链路：
+    微信 PC 4.1.10.27（mengyunqwq/wechat-hook）
+       ↓ 回调 POST 127.0.0.1:18998/recv（文本/图片/语音）
     本服务
        ├─ 识别 @机器人 的文本 → 提取 17 位 VIN
        ├─ 调 QP11 /api/vin/decode 获取车型
-       └─ 通过 wx_backend 的 send_text（点击输入框 + 粘贴 + 回车）回复
+       └─ 通过 wx_backend.hook_backend 发送（文本带 atlist 真 @）
 
-wx_backend 源码来自 MIT 项目：
-    https://github.com/wens6515/weixin-wechat-wxauto-ocr-xiaoli
-    见 bot/wx_backend/LICENSE
+Hook 项目：
+    https://github.com/mengyunqwq/wechat-hook
 
 用法：
     python wechat_vin_bot.py                 # 正式运行
@@ -37,8 +36,6 @@ import re
 import signal
 import sys
 import time
-from collections import Counter
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit, urlunsplit
@@ -64,13 +61,11 @@ if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
 from wx_backend import (  # noqa: E402
-    BackendConfigError,
     BackendUnavailableError,
     create_backend,
 )
 from wx_backend.models import MessageType  # noqa: E402
-from wx_backend.visual_regions import parse_title  # noqa: E402
-from vision_vin import capture_image, image_to_png_b64, recognize_vin  # noqa: E402
+from vision_vin import image_to_png_b64, recognize_vin  # noqa: E402
 
 # ---------------------------------------------------------------- 常量
 
@@ -78,8 +73,8 @@ from vision_vin import capture_image, image_to_png_b64, recognize_vin  # noqa: E
 VIN_CHARS = "A-HJ-NPR-Z0-9"
 VIN_RE = re.compile(rf"(?<![A-Z0-9])[{VIN_CHARS}]{{17}}(?![A-Z0-9])")
 
-# OCR 常见混淆字符 → 合法字符（I/O/Q 在 VIN 中不合法，可安全归一）
-OCR_CONFUSION = str.maketrans({"O": "0", "I": "1", "Q": "0", "|": "1", "￥": "Y"})
+# VIN 常见混淆字符 → 合法字符（I/O/Q 在 VIN 中不合法，可安全归一）
+VIN_CONFUSION = str.maketrans({"O": "0", "I": "1", "Q": "0", "|": "1", "￥": "Y"})
 
 TEMPLATE_FIELDS = (
     "nick", "sender", "vin", "brand", "series", "models",
@@ -107,16 +102,24 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "require_at_in_group": True,
         "mention_reply": True,
         "skip_history_on_start": True,
-        "scan_unread_for_commands": True,
     },
-    "ocr": {
-        "enhance_small_text": True,
+    "hook": {
+        "base_url": "http://127.0.0.1:30001",
+        "callback_port": 18998,
+        "client_dir": "",
+        "transport": "auto",
+        "timeout_seconds": 10,
+        "poll_seconds": 2,
+        "self_wxid": "",
+        "self_name": "",
+        "hires_dir": "",
+        "image_root": "",
+        "room_map": {},
+        "contact_map": {},
+        "name_refresh_seconds": 300,
     },
     "image_vision": {
         "enabled": True,
-        "x_ratio": 0.55,
-        "y_offset": 30,
-        "wait_seconds": 1.0,
         "timeout_seconds": 60,
     },
     "qp11": {
@@ -167,6 +170,14 @@ def setup_logging(level: str = "INFO") -> None:
     fh.setFormatter(fmt)
     logger.addHandler(fh)
 
+    # Hook 后端日志（wx_backend.hook_backend）也写入同一份日志，便于排查收消息/轮询
+    wb = logging.getLogger("wx_backend")
+    wb.setLevel(getattr(logging, level.upper(), logging.INFO))
+    wb.handlers.clear()
+    wb.addHandler(console)
+    wb.addHandler(fh)
+    wb.propagate = False
+
 
 log = logging.getLogger("vinbot")
 
@@ -192,35 +203,29 @@ def load_config(path: Path) -> dict[str, Any]:
         return _deep_merge(DEFAULT_CONFIG, json.load(f))
 
 
+def create_wechat_backend(cfg: dict[str, Any]) -> Any:
+    """创建 Hook 后端（唯一通道：mengyunqwq/wechat-hook 4.1.10.27）。"""
+    return create_backend("hook", hook_config=cfg.get("hook") or {})
+
+
 # ---------------------------------------------------------------- 纯函数（可自检）
 
-def normalize_ocr(text: str | None) -> str:
-    """OCR 文本归一：大小写统一，替换 VIN 中不可能出现的混淆字符。"""
-    return (text or "").upper().translate(OCR_CONFUSION)
+def normalize_vin_text(text: str | None) -> str:
+    """VIN 文本归一：大小写统一，替换 VIN 中不可能出现的混淆字符。"""
+    return (text or "").upper().translate(VIN_CONFUSION)
 
 
 def extract_vin(text: str | None) -> str | None:
-    """从（OCR）文本中提取第一个合法 17 位 VIN。"""
+    """从文本中提取第一个合法 17 位 VIN。"""
     if not text:
         return None
-    m = VIN_RE.search(normalize_ocr(text))
+    m = VIN_RE.search(normalize_vin_text(text))
     return m.group(0) if m else None
 
 
 def strip_mention(text: str) -> str:
     """去掉开头的 @昵称 片段（微信 4.x 群聊 @ 会在正文前拼 @昵称）。"""
     return re.sub(r"^\s*@[^\s\u2005]+[\s\u2005]*", "", text or "")
-
-
-def clean_chat_name(name: str | None) -> str:
-    """规范化会话名：去控制字符、去成员数后缀与 OCR 噪声（Q / =）。"""
-    s = re.sub(r"[\x00-\x1f]", "", (name or "")).strip()
-    s = re.sub(r"[（(]\d{1,4}[)）]$", "", s).strip()  # 群名后的 (215)
-    if len(s) > 3 and s.endswith("Q"):
-        s = s[:-1].strip()
-    if s.endswith("="):
-        s = s[:-1].strip()
-    return s
 
 
 def normalize_base_url(url: str) -> str:
@@ -248,34 +253,6 @@ SYSTEM_CHAT_MARKS = ("公众号", "服务号", "订阅号")
 def is_system_chat(name: str | None) -> bool:
     s = (name or "").strip()
     return bool(s) and any(mark in s for mark in SYSTEM_CHAT_MARKS)
-
-
-GROUP_SUFFIX_RE = re.compile(r"[（(]\s*\d{1,5}\s*[)）]\s*$")
-
-
-def title_is_group(raw: str | None) -> bool:
-    """标题是否群聊：微信群标题带人数后缀（OCR 可能输出全角括号）。"""
-    if not raw:
-        return False
-    if GROUP_SUFFIX_RE.search(raw.strip()):
-        return True
-    return parse_title(raw)[1]
-
-
-def valid_chat_name(name: str | None) -> bool:
-    """过滤会话列表里的「最后一条消息预览」等非会话名行。"""
-    s = (name or "").strip()
-    if not s or len(s) > 24:
-        return False
-    if extract_vin(s):              # 预览是车架号
-        return False
-    if ":" in s or "/" in s:        # 时间/日期
-        return False
-    if re.fullmatch(r"\d{8,}", s):  # 长数字（时间戳等）
-        return False
-    if s.startswith("[") or s.startswith("【"):  # [图片]/[文件]
-        return False
-    return True
 
 
 def render_reply(template: str, values: dict[str, str]) -> str:
@@ -389,18 +366,15 @@ class VinBot:
         self.qp11 = Qp11Client(cfg)
 
         b = cfg["backend"]
-        self.poll_seconds = float(b.get("poll_seconds", 3))
+        self.poll_seconds = float((cfg.get("hook") or {}).get("poll_seconds", 2))
         self.groups = [s for s in b.get("watch_groups", []) if s]
         self.privates = [s for s in b.get("watch_private", []) if s]
         self.bot_name = str(b.get("bot_name") or "")
         self.require_at = bool(b.get("require_at_in_group", True))
         self.mention_reply = bool(b.get("mention_reply", True))
         self.skip_history = bool(b.get("skip_history_on_start", True))
-        self.scan_unread = bool(b.get("scan_unread_for_commands", True))
 
         self._seen: dict[str, tuple[float, int | None]] = {}
-        self._scan_at: dict[str, float] = {}
-        self._did_action = False  # 本轮是否真的回复/执行了指令（决定离开前是否补读）
         self._primed: set[str] = set()
         self._dedupe_seconds = int(cfg["behavior"].get("dedupe_seconds", 600))
         self._runtime: dict[str, Any] = {}
@@ -433,22 +407,16 @@ class VinBot:
         self._reload_api_key()
         data = await self.qp11.fetch_runtime_config()
         if data is not None:
+            raw = [str(g) for g in (data.get("watchGroups") or []) if g]
+            normalized = [self._chat_id(g) for g in raw]
+            if normalized != raw:
+                # 存量是群名：自动换成 roomid 并写回 QP11，群改名后不再失效
+                log.info("监听列表转换为会话 id: %s -> %s", raw, normalized)
+                await self._persist_watch_groups(raw, normalized)
+            data["watchGroups"] = normalized
             self._runtime = data
-            self._apply_ocr_config()
             log.info("已同步 QP11 配置: enabled=%s watchGroups=%s",
                      data.get("enabled"), data.get("watchGroups"))
-
-    def _apply_ocr_config(self) -> None:
-        """应用 QP11 下发的小字增强开关（未下发时用本地 config.json）。"""
-        if self.backend is None or not hasattr(self.backend, "_enhance_small_text"):
-            return
-        runtime_ocr = (self._runtime.get("ocr") or {}) if self._runtime else {}
-        local_ocr = self.cfg.get("ocr") or {}
-        value = runtime_ocr.get("enhanceSmallText", local_ocr.get("enhance_small_text", True))
-        new_value = bool(value)
-        if new_value != bool(getattr(self.backend, "_enhance_small_text", True)):
-            self.backend._enhance_small_text = new_value
-            log.info("小字增强识别：%s", "开启" if new_value else "关闭")
 
     @property
     def enabled(self) -> bool:
@@ -490,6 +458,28 @@ class VinBot:
         if self._runtime:
             self._runtime["watchGroups"] = list(groups)
 
+    def _chat_id(self, chat: str) -> str:
+        """会话名 → 会话 id；后端不支持时原样返回。"""
+        fn = getattr(self.backend, "chat_id_of", None)
+        return fn(chat) if callable(fn) else chat
+
+    def _chat_display(self, chat: str) -> str:
+        """会话 id → 当前显示名（群改名后是新名字）。"""
+        fn = getattr(self.backend, "display_name", None)
+        return fn(chat) if callable(fn) else chat
+
+    async def _persist_watch_groups(self, old: list[str], new: list[str]) -> None:
+        """把监听列表里的群名写回成会话 id（QP11 只提供逐条增删）。"""
+        try:
+            for g in new:
+                if g not in old:
+                    await self.qp11.update_watch_groups("add", g)
+            for g in old:
+                if g not in new:
+                    await self.qp11.update_watch_groups("remove", g)
+        except Exception as ex:  # noqa: BLE001
+            log.warning("写回监听列表失败: %s", ex)
+
     def _save_admins(self) -> None:
         try:
             p = Path(self._cfg_path)
@@ -499,49 +489,23 @@ class VinBot:
         except Exception as ex:  # noqa: BLE001
             log.warning("保存管理员失败: %s", ex)
 
-    def _send_current(self, text: str) -> bool:
-        """向当前已打开的会话发送（不按名字切换，规避 OCR 名称不准）。"""
-        try:
-            import pyautogui
-            import pyperclip
-
-            rect = self.backend._input_box_rect()  # type: ignore[attr-defined]
-            if not rect:
-                log.warning("无法定位输入框")
-                return False
-            cx = rect[0] + rect[2] // 2
-            cy = rect[1] + rect[3] // 2
-            self.backend._foreground()  # type: ignore[attr-defined]
-            pyautogui.click(cx, cy)
-            time.sleep(0.3)
-            pyperclip.copy(text)
-            time.sleep(0.1)
-            pyautogui.hotkey("ctrl", "v")
-            time.sleep(0.2)
-            pyautogui.press("enter")
-            return True
-        except Exception as ex:  # noqa: BLE001
-            log.warning("当前会话发送失败: %s", ex)
-            return False
-
-    async def _send(self, chat: str, text: str) -> None:
-        # 已请求停止：不再操作微信界面（避免停止后仍点击/粘贴）
+    async def _send(self, chat: str, text: str,
+                    at_wxids: list[str] | None = None) -> None:
+        # 已请求停止：不再发送
         if stop_requested():
             log.info("[%s] 已请求停止，取消本次回复", chat)
             return
         if self.dry_run:
             log.info("[dry-run] 回复 [%s]: %s", chat, text)
             return
-        ok = False
         try:
-            ok = bool(self.backend.send_text(chat, text))
+            if at_wxids and getattr(self.backend, "supports_at", False):
+                ok = bool(self.backend.send_text(chat, text, at_wxids=at_wxids))
+            else:
+                ok = bool(self.backend.send_text(chat, text))
         except Exception as ex:  # noqa: BLE001
-            log.warning("[%s] 按名称发送异常: %s", chat, ex)
-        if not ok:
-            # 名字来自 OCR 可能不准：退化为直接发到当前打开的会话
-            ok = self._send_current(text)
-            if ok:
-                log.info("[%s] 已改为发送到当前会话", chat)
+            ok = False
+            log.warning("[%s] 发送异常: %s", chat, ex)
         if not ok:
             log.warning("[%s] 回复发送失败", chat)
 
@@ -549,7 +513,6 @@ class VinBot:
                                     is_group: bool) -> bool:
         if cmd is None:
             return False
-        self._did_action = True
 
         # 绑定/解绑只在私聊
         if cmd in ("bind", "unbind"):
@@ -557,7 +520,7 @@ class VinBot:
                 return True
             name = (sender or "").strip()
             if cmd == "bind":
-                # 名称来源可能是消息正文（OCR 误判），拒绝把指令本身当昵称
+                # 名称来源可能是消息正文，拒绝把指令本身当昵称
                 if self._match_cmd(name) or extract_vin(name):
                     await self._send(chat, "未识别到你的昵称，请稍后重发「绑定管理员」")
                     return True
@@ -586,18 +549,21 @@ class VinBot:
             return True
 
         groups = self._effective_groups()
+        # 监听列表统一存会话 id（roomid）：群改名后 id 不变，不会失效
+        target = self._chat_id(chat)
+        label = self._chat_display(chat)
         if cmd == "enable":
-            ok = await self.qp11.update_watch_groups("add", chat)
-            if ok and chat not in groups:
-                groups.append(chat)
+            ok = await self.qp11.update_watch_groups("add", target)
+            if ok and target not in groups:
+                groups.append(target)
                 self._apply_groups(groups)
-            await self._send(chat, f"已开启监听：{chat}" if ok else "开启监听失败：QP11 接口不可用")
+            await self._send(chat, f"已开启监听：{label}" if ok else "开启监听失败：QP11 接口不可用")
         elif cmd == "disable":
-            ok = await self.qp11.update_watch_groups("remove", chat)
+            ok = await self.qp11.update_watch_groups("remove", target)
             if ok:
-                groups = [g for g in groups if g != chat]
+                groups = [g for g in groups if g != target]
                 self._apply_groups(groups)
-            await self._send(chat, f"已关闭监听：{chat}" if ok else "关闭监听失败：QP11 接口不可用")
+            await self._send(chat, f"已关闭监听：{label}" if ok else "关闭监听失败：QP11 接口不可用")
         else:
             await self._send(chat, f"本群{'监听中' if chat in groups else '未监听'}")
         return True
@@ -605,36 +571,20 @@ class VinBot:
     # ------------------------------ 去重
     @staticmethod
     def _msg_key(chat: str, msg: Any) -> str:
-        """去重键。
+        """去重键：Hook 的 msgid 稳定唯一，直接按 msgid 去重。"""
+        if getattr(msg, "id", ""):
+            return f"{getattr(msg, 'chat_id', '') or chat}|id|{msg.id}"
+        return f"{chat}|{msg.type.value}|{getattr(msg, 'sender_id', '') or msg.sender}|{msg.content}"
 
-        注意：视觉后端的 msg.id 是「当前画面序号」(visual_1/2…)，每轮都会重复，
-        不能用作去重依据。文本用 内容+发送者；图片额外带纵坐标。
-        文本是否重复由 `_is_dup` 结合纵坐标变化方向判断。
-        """
-        y = getattr(msg, "y", None)
-        if getattr(msg, "type", None) == MessageType.IMAGE:
-            return f"{chat}|img|{msg.sender}|{y or 0}"
-        return f"{chat}|{msg.type.value}|{msg.sender}|{msg.content}"
-
-    def _is_dup(self, key: str, y: int | None = None) -> bool:
-        """内容相同时，用“位置是否下移”区分新消息与重复读取。
-
-        - 回复后微信整体上移，重读到的是同一条 → y 不变或变小 → 判重
-        - 用户又发了一条相同内容 → 新消息在更下方 → y 明显变大 → 放行
-        """
+    def _is_dup(self, key: str) -> bool:
+        """同一 msgid 重复回调判重；超过 dedupe_seconds 的记录自动清理。"""
         now = time.time()
         for k in [k for k, (ts, _y) in self._seen.items()
                   if now - ts > self._dedupe_seconds]:
             self._seen.pop(k, None)
         if key in self._seen:
-            _ts, last_y = self._seen[key]
-            if "|img|" in key or y is None or last_y is None:
-                return True
-            if int(y) <= int(last_y) + 30:
-                return True
-            self._seen[key] = (now, y)
-            return False
-        self._seen[key] = (now, y)
+            return True
+        self._seen[key] = (now, None)
         return False
 
     # ------------------------------ 处理一条消息
@@ -644,7 +594,7 @@ class VinBot:
             return
 
         key = self._msg_key(chat, msg)
-        if self._is_dup(key, getattr(msg, "y", None)):
+        if self._is_dup(key):
             return
 
         if stop_requested():
@@ -659,6 +609,9 @@ class VinBot:
             if allow_image:
                 await self._handle_image(chat, msg, is_group)
             return
+        if msg.type == MessageType.VOICE:
+            log.info("[%s] 收到语音消息（后端已接收；ASR 未接入，跳过）", chat)
+            return
         if msg.type != MessageType.TEXT:
             return
 
@@ -670,13 +623,16 @@ class VinBot:
         if cmd and await self._handle_admin_command(chat, msg.sender, cmd, is_group):
             return
 
-        if is_group and self.require_at and self.bot_name and f"@{self.bot_name}" not in content:
-            return
+        # 群聊 @ 判定：Hook 用回调的 at_self（准确），兜底匹配正文 @昵称
+        if is_group and self.require_at and not getattr(msg, "at_self", False):
+            if self.bot_name and f"@{self.bot_name}" not in content:
+                return
 
         vin = extract_vin(content)
         if vin and is_watched:
             await self._reply_vin(chat, msg.sender, vin, is_group,
-                                  self._extract_keyword(content, vin))
+                                  self._extract_keyword(content, vin),
+                                  sender_wxid=getattr(msg, "sender_id", ""))
 
     async def _handle_image(self, chat: str, msg: Any, is_group: bool) -> None:
         if stop_requested():
@@ -685,20 +641,28 @@ class VinBot:
         if not iv.get("enabled"):
             log.info("[%s] 图片识别未启用，跳过", chat)
             return
-        y = getattr(msg, "y", None)
-        if y is None:
-            log.warning("[%s] 图片消息缺少坐标，无法捕获", chat)
-            return
 
-        self._did_action = True
-        log.info("[%s] 捕获图片（y=%s）...", chat, y)
-        img = capture_image(
-            self.backend, int(y),
-            float(iv.get("x_ratio", 0.55)),
-            int(iv.get("y_offset", 30)),
-            float(iv.get("wait_seconds", 1.0)),
-        )
+        img = None
+        # Hook 后端取图（CDN / hires / Decode_Pic），不依赖前台窗口与坐标
+        fetcher = getattr(self.backend, "fetch_image", None)
+        if callable(fetcher):
+            try:
+                # 取图可能涉及本地 .dat 解密（子进程扫内存），放到线程避免阻塞事件循环
+                path = await asyncio.to_thread(fetcher, msg)
+            except Exception as ex:  # noqa: BLE001
+                log.warning("[%s] Hook 取图异常: %s", chat, ex)
+                path = None
+            if path:
+                try:
+                    from PIL import Image
+
+                    img = Image.open(path).convert("RGB")
+                except Exception as ex:  # noqa: BLE001
+                    log.warning("[%s] 打开图片失败 %s: %s", chat, path, ex)
         if img is None:
+            log.warning("[%s] 未能取得图片，回复保底提示", chat)
+            await self._image_fallback(chat, msg.sender, is_group,
+                                       getattr(msg, "sender_id", ""))
             return
 
         llm = (self._runtime.get("llm") or {})
@@ -706,15 +670,32 @@ class VinBot:
             llm, image_to_png_b64(img), float(iv.get("timeout_seconds", 60))
         )
         if not reply_text:
-            log.info("[%s] 图片识别无结果", chat)
+            log.info("[%s] 图片识别无结果，回复保底提示", chat)
+            await self._image_fallback(chat, msg.sender, is_group,
+                                       getattr(msg, "sender_id", ""))
             return
         log.info("[%s] 图片识别返回: %s", chat, reply_text[:80])
 
         vin = extract_vin(reply_text)
         if not vin:
-            log.info("[%s] 图片中未识别到有效车架号", chat)
+            log.info("[%s] 图片中未识别到有效车架号，回复保底提示", chat)
+            await self._image_fallback(chat, msg.sender, is_group,
+                                       getattr(msg, "sender_id", ""))
             return
-        await self._reply_vin(chat, msg.sender, vin, is_group)
+        await self._reply_vin(chat, msg.sender, vin, is_group,
+                              sender_wxid=getattr(msg, "sender_id", ""))
+
+    async def _image_fallback(self, chat: str, sender: str, is_group: bool,
+                              sender_wxid: str = "") -> None:
+        """图片取不到或识别失败时的保底提示。"""
+        text = "图片未能识别，请重新发送清晰车架号图片或直接发文字 VIN"
+        at_ids = None
+        if is_group and self.mention_reply:
+            if sender and sender != "self":
+                text = f"@{sender} \n{text}"
+            if sender_wxid and getattr(self.backend, "supports_at", False):
+                at_ids = [sender_wxid]
+        await self._send(chat, text, at_ids)
 
     @staticmethod
     def _extract_keyword(text: str, vin: str) -> str:
@@ -724,7 +705,7 @@ class VinBot:
         return re.sub(r"\s+", " ", s).strip()
 
     async def _reply_vin(self, chat: str, sender: str, vin: str, is_group: bool,
-                         keyword: str = "") -> None:
+                         keyword: str = "", sender_wxid: str = "") -> None:
         started = time.time()
         log.info("[%s] 命中 VIN=%s 发送者=%s", chat, vin, sender)
         t_decode = time.time()
@@ -747,8 +728,8 @@ class VinBot:
             "driveMode": data.get("driveMode") or "",
             "gearboxType": data.get("gearboxType") or "",
         }
-        # 发送者名可能取不到（图片消息 OCR 漏读时会退回会话名）：此时不要 @ 群名
-        same_as_chat = not sender or clean_chat_name(sender) == clean_chat_name(chat)
+        # 发送者名可能取不到时退回会话名：此时不要 @ 群名
+        same_as_chat = not sender or sender.strip() == (chat or "").strip()
         mention = self.mention_reply and not (is_group and same_as_chat)
         reply = build_reply(self.template, values, is_group, mention, sender)
         if not reply:
@@ -762,12 +743,18 @@ class VinBot:
             return
 
         sent = False
+        # Hook 支持 atlist：群聊回复带发送者 wxid，产生真正的 @ 提醒
+        at_ids = None
+        if is_group and mention and sender_wxid and getattr(self.backend, "supports_at", False):
+            at_ids = [sender_wxid]
         try:
-            sent = bool(self.backend.send_text(chat, reply))
+            if at_ids:
+                sent = bool(self.backend.send_text(chat, reply, at_wxids=at_ids))
+            else:
+                sent = bool(self.backend.send_text(chat, reply))
         except Exception as ex:  # noqa: BLE001
             log.warning("[%s] 回复发送异常: %s", chat, ex)
         if sent:
-            self._did_action = True
             log.info("[%s] 已回复（VIN=%s）总耗时 %.2fs（解码 %.2fs）",
                      chat, vin, time.time() - started, decode_cost)
             await self._send_fitment(chat, vin, keyword)
@@ -843,242 +830,6 @@ class VinBot:
         targets += [(p, False) for p in self.privates if not is_system_chat(p)]
         return targets
 
-    @staticmethod
-    def _title_key(title: str) -> str:
-        """标题一致性比较用的归一化键（忽略空白/控制字符差异）。"""
-        return re.sub(r"[\s\x00-\x1f]+", "", title or "")
-
-    def _read_title_with_retry(self, attempts: int = 4, consistent: bool = True) -> str:
-        """读标题；consistent=True 时要求连续两帧一致（更准但更慢）。
-
-        未读批量扫描用 consistent=False（单次读到即用），当前会话兜底用 True。
-        """
-        try:
-            self.backend._foreground()  # type: ignore[attr-defined]
-        except Exception:  # noqa: BLE001
-            pass
-        reads: list[str] = []
-        for i in range(attempts):
-            try:
-                t = str(self.backend.read_title() or "")
-            except Exception:  # noqa: BLE001
-                t = ""
-            t = re.sub(r"[\x00-\x1f]", "", t).strip()
-            if t:
-                reads.append(t)
-                if not consistent:
-                    return t
-                if len(reads) >= 2 and self._title_key(reads[-1]) == self._title_key(reads[-2]):
-                    return reads[-1]
-            if i < attempts - 1:
-                time.sleep(0.5)
-        if not reads:
-            return ""
-        # 没有“连续一致”：取出现次数最多的结果（至少两次才可信），否则取最后一次
-        counts = Counter(self._title_key(x) for x in reads)
-        best_key, cnt = counts.most_common(1)[0]
-        if cnt >= 2:
-            for x in reversed(reads):
-                if self._title_key(x) == best_key:
-                    return x
-        return reads[-1]
-
-    async def _process_scan_chat(self, title: str, watched: set[str],
-                                 force: bool = False) -> None:
-        if stop_requested():
-            return
-        # 群聊判定必须在 clean_chat_name 之前：清洗会去掉标题里的“(215)”人数后缀
-        raw_title = title
-        title = clean_chat_name(title)
-        if not title:
-            return
-        if is_system_chat(title):
-            log.debug("[%s] 公众号/服务号会话，跳过", title)
-            return
-        # 同一会话短时间只处理一次，避免反复读取；但由未读角标触发的会话
-        # 已经被点开（微信会把新消息自动标为已读），此时必须处理，不能跳过。
-        now = time.time()
-        if not force and now - self._scan_at.get(title, 0.0) < 5.0:
-            return
-        self._scan_at[title] = now
-        try:
-            msgs = self.backend.get_messages(title, assume_switched=True, include_media=False)
-        except Exception as ex:  # noqa: BLE001
-            log.warning("[%s] 读取未读会话失败: %s", title, ex)
-            return
-        groups_clean = {clean_chat_name(g) for g in self._effective_groups()}
-        is_group = title_is_group(raw_title) or title in groups_clean or title.endswith("群")
-        is_watched = title in {clean_chat_name(x) for x in watched}
-        # 后端读消息时会用标题区 OCR 刷新群聊标记（含人数括号），比本函数更权威
-        if getattr(self.backend, "_current_is_group", False):
-            is_group = True
-        # 文本车架号：私聊默认回复；群聊必须勾选监听才回复（防止向未勾选群乱发）
-        # 图片仍只对勾选群识别
-        allow_vin = is_watched or not is_group
-        allow_image = title in groups_clean
-        if is_group and msgs:
-            # 群聊发送者名 OCR 漏读时多读一帧补全（影响 @ 谁）
-            msgs = self._refine_senders(title, msgs, True)
-
-        async def _handle_batch(batch) -> None:
-            for m in batch:
-                if stop_requested():
-                    return
-                log.info("[未读]   %s %s: %s", m.type.value, m.sender, m.content[:40])
-                try:
-                    await self.handle(title, m, is_group, is_watched=allow_vin,
-                                      allow_image=allow_image)
-                except Exception as ex:  # noqa: BLE001
-                    log.error("[%s] 处理消息异常（已跳过）: %s", title, ex)
-
-        if msgs:
-            log.info("[未读] %s（群=%s 监听=%s 图片识别=%s）消息 %d 条",
-                     title, is_group, is_watched, allow_image, len(msgs))
-        self._did_action = False
-        await _handle_batch(msgs)
-        # 处理期间会话一直开着（切换/HTTP 解码/发送消息耗时数秒），这段时间
-        # 新到的消息会被微信当成"已读"清掉红点；离开前补读一次再切走，避免
-        # 「切换会话瞬间上个会话的新消息被丢弃」。重复消息由 handle 内部去重。
-        # 本轮没有真正回复/执行指令时不补读，避免纯聊天群白多一次 OCR。
-        if msgs and self._did_action and not stop_requested():
-            try:
-                late = self.backend.get_messages(title, assume_switched=True, include_media=False)
-            except Exception as ex:  # noqa: BLE001
-                late = []
-                log.warning("[%s] 离开前补读失败: %s", title, ex)
-            if late:
-                log.info("[未读] %s 离开前补读 %d 条（重复消息自动去重）", title, len(late))
-                await _handle_batch(late)
-        # 被动读取后主动清未读，避免红点残留导致每轮重复切换
-        try:
-            self.backend.mark_session_read()
-        except Exception:  # noqa: BLE001
-            pass
-
-    def _refine_senders(self, chat: str, msgs: list[Any], is_group: bool) -> list[Any]:
-        """群聊发送者名缺失或等于群名时，再读一帧匹配同一条消息，补出真实昵称。"""
-        if not is_group or not msgs:
-            return msgs
-
-        def bad_sender(m: Any) -> bool:
-            s = str(getattr(m, "sender", "") or "").strip()
-            return not s or clean_chat_name(s) == clean_chat_name(chat)
-
-        if not any(bad_sender(m) for m in msgs):
-            return msgs
-        try:
-            time.sleep(0.35)
-            again = self.backend.get_messages(chat, assume_switched=True, include_media=True)
-        except Exception:  # noqa: BLE001
-            return msgs
-        if not again:
-            return msgs
-
-        fixed: list[Any] = []
-        for m in msgs:
-            if not bad_sender(m):
-                fixed.append(m)
-                continue
-            matched = ""
-            for n in again:
-                if getattr(n, "type", None) != getattr(m, "type", None):
-                    continue
-                if (getattr(n, "content", "") or "") != (getattr(m, "content", "") or ""):
-                    continue
-                if abs((getattr(n, "y", 0) or 0) - (getattr(m, "y", 0) or 0)) > 12:
-                    continue
-                ns = str(getattr(n, "sender", "") or "")
-                if ns and clean_chat_name(ns) != clean_chat_name(chat):
-                    matched = ns
-                    break
-            fixed.append(replace(m, sender=matched) if matched else m)
-
-        if any(str(getattr(a, "sender", "")) != str(getattr(b, "sender", ""))
-               for a, b in zip(msgs, fixed)):
-            log.info("[%s] 发送者名补读: %s", chat,
-                     ", ".join(str(getattr(b, "sender", "")) for b in fixed))
-        return fixed
-
-    @staticmethod
-    def _valid_chat_name(name: str) -> bool:
-        return valid_chat_name(clean_chat_name(name))
-
-    def _resolve_selected_chat(self) -> str:
-        """当前会话名：优先读顶部标题，失败再用列表选中行。"""
-        title = self._read_title_with_retry()
-        if title:
-            return title
-        try:
-            shot = self.backend._refresh(force=True, foreground=False)  # type: ignore[attr-defined]
-            mapping = self.backend._extract_session_names(shot) if shot else {}  # type: ignore[attr-defined]
-            for name, (_x, y) in mapping.items():
-                if not self._valid_chat_name(str(name)):
-                    continue
-                try:
-                    if self.backend._is_row_selected(y):  # type: ignore[attr-defined]
-                        return str(name)
-                except Exception:  # noqa: BLE001
-                    continue
-        except Exception as ex:  # noqa: BLE001
-            log.debug("定位选中会话失败: %s", ex)
-        return ""
-
-    async def _scan_unread_commands(self) -> None:
-        """扫描未读会话 + 当前会话：让「不在监听列表」的群/私聊也能收到管理员指令。"""
-        if not hasattr(self.backend, "iter_unread_sessions"):
-            return
-        watched = {clean_chat_name(x) for x in (set(self._effective_groups()) | set(self.privates))}
-        # 必须逐条惰性消费：iter_unread_sessions() 每产出一个角标就会点击该会话。
-        # 若先 list() 把所有会话点一遍再处理，前面被点开的会话会被微信自动标记
-        # 已读、红点消失，消息就再也读不到了。
-        unread = self.backend.iter_unread_sessions()
-        scanned = 0
-        while scanned < 5:
-            if stop_requested():
-                return
-            try:
-                badge = next(unread)
-            except StopIteration:
-                break
-            except Exception as ex:  # noqa: BLE001
-                log.warning("未读会话扫描失败: %s", ex)
-                break
-            scanned += 1
-            # 优先读顶部标题（4.1.10.27 实测最准），失败再用列表/红圈锚定
-            # 批量扫描用单次读取，避免每个未读会话都多读一帧拖慢整体
-            title = self._read_title_with_retry(consistent=False)
-            if not title:
-                try:
-                    shot = self.backend._refresh(force=True, foreground=False)  # type: ignore[attr-defined]
-                    mapping = self.backend._extract_session_names(shot) if shot else {}  # type: ignore[attr-defined]
-                    if mapping:
-                        bx, by = badge
-                        candidates = [(n, xy) for n, xy in mapping.items()
-                                      if self._valid_chat_name(str(n))]
-                        if candidates:
-                            best_name, best_xy = min(candidates, key=lambda kv: abs(kv[1][1] - by))
-                            if abs(best_xy[1] - by) < 40:
-                                title = str(best_name)
-                except Exception as ex:  # noqa: BLE001
-                    log.warning("按会话列表定位名称失败: %s", ex)
-            if not title and hasattr(self.backend, "_anchor_badge"):
-                try:
-                    title = str(self.backend._anchor_badge(*badge) or "").strip()
-                except Exception:  # noqa: BLE001
-                    title = ""
-            if not title:
-                log.warning("未读会话读取后拿不到标题，跳过")
-                continue
-            if is_system_chat(clean_chat_name(title)):
-                log.debug("[%s] 公众号/服务号会话，跳过", title)
-                continue
-            await self._process_scan_chat(title, watched, force=True)
-
-        # 兜底：当前打开的会话（未读点击后通常停留在此）
-        current = self._resolve_selected_chat()
-        if current:
-            await self._process_scan_chat(current, watched)
-
     async def run(self) -> None:
         await self.refresh_runtime_config(force=True)
         if not self.qp11.bot_api_key:
@@ -1094,45 +845,61 @@ class VinBot:
             if stop_requested():
                 log.info("收到停止标记，机器人退出")
                 return
-            await self.refresh_runtime_config()  # 定时同步桌面端的勾选
+            # 单轮整体兜底：Hook/网络/解码随时可能抛异常，任何一处漏网都会让
+            # run() 协程静默死亡（进程退出）
+            try:
+                await self.refresh_runtime_config()  # 定时同步桌面端的勾选
 
-            # 先轮询明确监听的群/私聊（业务主路径，延迟最低）
-            targets = self._current_targets()
-            for chat, is_group in targets:
-                if stop_requested():
-                    return
-                try:
-                    msgs = self.backend.get_messages(chat, include_media=True)
-                    if is_group and msgs:
-                        msgs = self._refine_senders(chat, msgs, True)
-                except Exception as ex:  # noqa: BLE001
-                    log.warning("[%s] 读取消息失败: %s", chat, ex)
-                    continue
-
-                if chat not in self._primed:
-                    # 首次读取：只登记，不回复历史消息
-                    self._primed.add(chat)
-                    if self.skip_history:
-                        for m in msgs:
-                            self._seen[self._msg_key(chat, m)] = (
-                                time.time(), getattr(m, "y", None))
-                        log.info("[%s] 首次读取 %s 条，已跳过历史消息", chat, len(msgs))
-                        continue
-
-                for m in msgs:
+                # 先轮询明确监听的群/私聊（业务主路径，延迟最低）
+                targets = self._current_targets()
+                for chat, is_group in targets:
                     if stop_requested():
                         return
                     try:
-                        await self.handle(chat, m, is_group)
+                        msgs = self.backend.get_messages(chat, include_media=True)
                     except Exception as ex:  # noqa: BLE001
-                        log.error("[%s] 处理消息异常（已跳过）: %s", chat, ex)
+                        log.warning("[%s] 读取消息失败: %s", chat, ex)
+                        continue
 
-            # 未读扫描：管理员指令 + 不在监听列表里的私聊 VIN（放在监听目标之后）
-            if self.scan_unread:
-                await self._scan_unread_commands()
+                    if chat not in self._primed:
+                        # 首次读取：只登记，不回复历史消息
+                        self._primed.add(chat)
+                        if self.skip_history:
+                            for m in msgs:
+                                self._seen[self._msg_key(chat, m)] = (time.time(), None)
+                            log.info("[%s] 首次读取 %s 条，已跳过历史消息", chat, len(msgs))
+                            continue
 
-            await asyncio.sleep(max(self.poll_seconds, 5) if not targets
-                                else self.poll_seconds)
+                    for m in msgs:
+                        if stop_requested():
+                            return
+                        try:
+                            await self.handle(chat, m, is_group)
+                        except Exception as ex:  # noqa: BLE001
+                            log.error("[%s] 处理消息异常（已跳过）: %s", chat, ex)
+
+                # Hook：回调会推送所有会话，处理未在监听列表里的私聊/管理员指令
+                pending = getattr(self.backend, "pending_chats", None)
+                if callable(pending):
+                    for _cid, name, is_group in list(pending()):
+                        try:
+                            extra = self.backend.get_messages(name, include_media=True)
+                        except Exception as ex:  # noqa: BLE001
+                            log.warning("[%s] 读取待处理会话失败: %s", name, ex)
+                            continue
+                        for m in extra:
+                            if stop_requested():
+                                return
+                            try:
+                                await self.handle(name, m, is_group,
+                                                  is_watched=not is_group,
+                                                  allow_image=not is_group)
+                            except Exception as ex:  # noqa: BLE001
+                                log.error("[%s] 处理待处理消息异常（已跳过）: %s", name, ex)
+            except Exception:  # noqa: BLE001
+                log.exception("主循环单轮处理异常（已跳过本轮，循环继续）")
+
+            await asyncio.sleep(self.poll_seconds)
 
     async def close(self) -> None:
         await self.qp11.close()
@@ -1183,7 +950,7 @@ def selftest() -> int:
 
     check("纯 VIN", extract_vin("LFV2A21K8J4123456"), "LFV2A21K8J4123456")
     check("小写", extract_vin("lfv2a21k8j4123456"), "LFV2A21K8J4123456")
-    check("OCR 混淆 O/I 纠正", extract_vin("LFV2A21K8J4I23456"), "LFV2A21K8J4123456")
+    check("混淆 O/I 纠正", extract_vin("LFV2A21K8J4I23456"), "LFV2A21K8J4123456")
     check("句中", extract_vin("@车架号助手 LFV2A21K8J4123456 谢谢"), "LFV2A21K8J4123456")
     check("位数不足", extract_vin("LFV2A21K8J412345"), None)
     check("无 VIN", extract_vin("你好在吗"), None)
@@ -1203,24 +970,19 @@ def selftest() -> int:
     check("公众号会话", is_system_chat("公众号"), True)
     check("服务号会话", is_system_chat("服务号"), True)
     check("普通群不是系统会话", is_system_chat("长远bug反馈群"), False)
-    check("标题一致性键", VinBot._title_key("长远 bug\n反馈群"), "长远bug反馈群")
-    check("群标题(215)", title_is_group("长远bug反馈群(215)"), True)
-    check("群标题全角括号", title_is_group("长远bug反馈群（215）"), True)
-    check("私聊标题", title_is_group("0000"), False)
 
-    # 同一条消息被重复读到要能去重，用户连发两条一模一样的车架号要分别处理
+    # 同一条消息被重复回调要能去重；不同 msgid 必须分别处理
     from types import SimpleNamespace
 
-    def _fake(y: int | None) -> Any:
-        return SimpleNamespace(type=MessageType.TEXT, sender="0000",
-                               content="LSGZK83L4MA076833", y=y)
+    def _fake(mid: str) -> Any:
+        return SimpleNamespace(type=MessageType.TEXT, sender="0000", sender_id="wxid_u1",
+                               chat_id="room1@chatroom", content="LSGZK83L4MA076833", id=mid)
 
-    k1 = VinBot._msg_key("0000", _fake(100))
-    check("同内容键一致", VinBot._msg_key("0000", _fake(180)), k1)
+    k1 = VinBot._msg_key("群", _fake("m1"))
     _bot = VinBot(dict(DEFAULT_CONFIG))
-    check("首次处理放行", _bot._is_dup(k1, 100), False)
-    check("同条重读（位置上移）判重", _bot._is_dup(k1, 80), True)
-    check("新发一条（位置下移）放行", _bot._is_dup(k1, 200), False)
+    check("首次处理放行", _bot._is_dup(k1), False)
+    check("同 msgid 重读判重", _bot._is_dup(k1), True)
+    check("新 msgid 放行", _bot._is_dup(VinBot._msg_key("群", _fake("m2"))), False)
 
     print(f"\n自检完成：{'全部通过' if failures == 0 else f'{failures} 项失败'}")
     return 0 if failures == 0 else 1
@@ -1228,33 +990,29 @@ def selftest() -> int:
 
 def probe(cfg: dict[str, Any], chat: str | None, json_out: bool = False) -> int:
     try:
-        backend = create_backend("visual")
-        backend._enhance_small_text = bool((cfg.get("ocr") or {}).get("enhance_small_text", True))
-    except BackendConfigError as ex:
-        print(f"环境配置不满足: {ex}", file=sys.stderr)
-        return 1
+        backend = create_wechat_backend(cfg)
     except BackendUnavailableError as ex:
         print(f"微信后端不可用: {ex}", file=sys.stderr)
         return 1
     try:
         sessions = list(backend.iter_sessions())
         if json_out:
-            # 清洗 OCR 噪声：去掉预览/时间行，去重保序
-            names: list[str] = []
+            names: list[dict[str, str]] = []
             seen: set[str] = set()
-            for s in sessions:
-                clean = clean_chat_name(s)
-                if not valid_chat_name(clean) or clean in seen:
+            pairs = getattr(backend, "iter_session_items", None)
+            items = pairs() if callable(pairs) else [(s, s) for s in sessions]
+            for cid, name in items:
+                if not cid or cid in seen:
                     continue
-                seen.add(clean)
-                names.append(clean)
+                seen.add(cid)
+                names.append({"id": cid, "name": name or cid})
             print("SESSIONS_JSON:" + json.dumps(names, ensure_ascii=False), flush=True)
             return 0
         print("后端已连接。当前会话列表：")
         for s in sessions[:50]:
             print("  -", s)
         if chat:
-            msgs = backend.get_messages(chat)
+            msgs = backend.get_messages(chat, include_media=True)
             print(f"\n[{chat}] 本轮消息 {len(msgs)} 条：")
             for m in msgs:
                 print(f"  {m.type.value:6} {m.sender:12} {m.content[:60]}")
@@ -1295,19 +1053,16 @@ async def _amain(args: argparse.Namespace) -> int:
 
     backend = None
     try:
-        # 微信窗口可能暂时隐藏/未登录：不退出进程，定时重试
+        # Hook 未启动时不定时退出，15 秒后重试
         while backend is None:
             try:
-                backend = create_backend("visual")
-            except BackendConfigError as ex:
-                log.error("微信视觉后端环境不满足: %s", ex)
-                return 1
+                backend = create_wechat_backend(cfg)
             except BackendUnavailableError as ex:
-                log.warning("微信后端不可用：%s", ex)
-                log.warning("请确认：微信 4.x 已登录、窗口未最小化、未被完全遮挡；15 秒后重试...")
+                log.warning("微信 Hook 后端不可用：%s", ex)
+                log.warning("请确认：微信已带 RecvType=1 CallBackURL=... 启动，"
+                            "且 client_dir 配置正确；15 秒后重试...")
                 await asyncio.sleep(15)
 
-        backend._enhance_small_text = bool((cfg.get("ocr") or {}).get("enhance_small_text", True))
         bot = VinBot(cfg, dry_run=args.dry_run, backend=backend)
         stop = asyncio.Event()
 
@@ -1322,13 +1077,36 @@ async def _amain(args: argparse.Namespace) -> int:
             except (NotImplementedError, AttributeError):
                 pass
 
-        run_task = asyncio.create_task(bot.run())
-        stop_task = asyncio.create_task(stop.wait())
+        # 监管循环：run() 协程异常退出时记录 traceback 并自动重启，
+        # 避免进程静默退出（此前表现为：日志戛然而止、微信窗口停在最后会话）
+        run_task: asyncio.Task | None = None
+        stop_task: asyncio.Task | None = None
         try:
-            await asyncio.wait({run_task, stop_task}, return_when=asyncio.FIRST_COMPLETED)
+            while not stop.is_set():
+                run_task = asyncio.create_task(bot.run())
+                stop_task = asyncio.create_task(stop.wait())
+                done, _ = await asyncio.wait(
+                    {run_task, stop_task}, return_when=asyncio.FIRST_COMPLETED)
+                if stop_task in done:
+                    run_task.cancel()
+                    break
+                exc = run_task.exception()
+                if exc is None:
+                    break  # run() 正常返回（理论不会发生，run 是无限循环）
+                log.error("机器人主循环异常退出，5 秒后自动重启：%s", exc, exc_info=exc)
+                run_task = None
+                await asyncio.sleep(5)
         finally:
-            run_task.cancel()
-            stop_task.cancel()
+            if run_task is not None and not run_task.done():
+                run_task.cancel()
+                try:
+                    await run_task
+                except asyncio.CancelledError:
+                    pass
+                except Exception:  # noqa: BLE001
+                    log.exception("机器人主循环清理时异常")
+            if stop_task is not None:
+                stop_task.cancel()
             await bot.close()
         return 0
     finally:
@@ -1345,7 +1123,7 @@ async def _amain(args: argparse.Namespace) -> int:
 
 
 def main() -> int:
-    p = argparse.ArgumentParser(description="QP11 微信群车架号机器人（视觉版）")
+    p = argparse.ArgumentParser(description="QP11 微信群车架号机器人（Hook 版）")
     p.add_argument("--config", default=str(BASE_DIR / "config.json"))
     p.add_argument("--selftest", action="store_true")
     p.add_argument("--probe", action="store_true")
@@ -1363,7 +1141,7 @@ def main() -> int:
         return 0
 
     clear_stop()  # 清理上次残留的停止标记
-    # 先写 pid：桌面端点“启动”后立即显示运行中，不必等 OCR/后端初始化
+    # 先写 pid：桌面端点“启动”后立即显示运行中，不必等后端初始化
     try:
         PID_FILE.parent.mkdir(parents=True, exist_ok=True)
         PID_FILE.write_text(str(os.getpid()), encoding="ascii")

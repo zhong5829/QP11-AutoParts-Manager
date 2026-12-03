@@ -1,18 +1,29 @@
 {
   "backend": {
-    "poll_seconds": 3,
-    "watch_groups": ["要监听的微信群名（必须与微信左侧会话列表中的名称一致）"],
+    "watch_groups": ["要监听的微信群名（Hook 下也可填 group@chatroom id）"],
     "watch_private": [],
     "bot_name": "机器人在群里的微信昵称（require_at_in_group=true 时才需要）",
     "require_at_in_group": false,
     "mention_reply": true,
     "skip_history_on_start": true
   },
+  "hook": {
+    "base_url": "http://127.0.0.1:30001",
+    "callback_port": 18998,
+    "client_dir": "D:\\weixin",
+    "transport": "auto",
+    "timeout_seconds": 10,
+    "poll_seconds": 2,
+    "self_wxid": "",
+    "self_name": "",
+    "hires_dir": "",
+    "image_root": "",
+    "room_map": {},
+    "contact_map": {},
+    "name_refresh_seconds": 300
+  },
   "image_vision": {
     "enabled": true,
-    "x_ratio": 0.55,
-    "y_offset": 30,
-    "wait_seconds": 1.0,
     "timeout_seconds": 60
   },
   "admin": {

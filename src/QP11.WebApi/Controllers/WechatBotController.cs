@@ -48,10 +48,6 @@ public class WechatBotController : ControllerBase
             replyTemplate = string.IsNullOrWhiteSpace(section["ReplyTemplate"])
                 ? Services.WechatBotDefaults.ReplyTemplate
                 : section["ReplyTemplate"]!,
-            ocr = new
-            {
-                enhanceSmallText = !bool.TryParse(section["Ocr:EnhanceSmallText"], out var ocrOn) || ocrOn
-            },
             fitment = new
             {
                 enabled = bool.TryParse(section["Fitment:Enabled"], out var fitOn) && fitOn,
