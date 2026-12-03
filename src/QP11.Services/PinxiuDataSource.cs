@@ -24,13 +24,23 @@ public class PinxiuDataSource : IVinDataSource
     private string[]? _cachedMjsids;
     /// <summary>缓存mjsid所属的VIN，防止新VIN解码失败时误用上一个VIN的mjsid取到错误配件数据</summary>
     private string? _cachedMjsidVin;
+    /// <summary>Token文件上次读取的写入时间，用于热加载其他进程（如 WPF）写入的新Token</summary>
+    private DateTime _tokenFileLastWrite = DateTime.MinValue;
 
     private static readonly string TokenFilePath = Path.Combine(
         AppDomain.CurrentDomain.BaseDirectory, "Data", "vin_token_pinxiu.json");
 
     public string SourceName => "品秀";
 
-    public bool IsLoggedIn => !string.IsNullOrEmpty(_accessToken) && !IsTokenExpired();
+    public bool IsLoggedIn
+    {
+        get
+        {
+            // 访问时先热加载：WebApi 与 WPF 是不同实例，WPF 登录/续期后需同步生效
+            ReloadTokenIfChanged();
+            return !string.IsNullOrEmpty(_accessToken) && !IsTokenExpired();
+        }
+    }
 
     public event EventHandler? LoginStatusChanged;
 
@@ -134,6 +144,7 @@ public class PinxiuDataSource : IVinDataSource
             var root = doc.RootElement;
             _accessToken = root.TryGetProperty("accessToken", out var at) ? at.GetString() : null;
             _savedPhone = root.TryGetProperty("phone", out var p) ? p.GetString() : null;
+            _tokenFileLastWrite = File.GetLastWriteTimeUtc(TokenFilePath);
         }
         catch { /* 加载失败不影响启动 */ }
     }
@@ -146,8 +157,45 @@ public class PinxiuDataSource : IVinDataSource
             Directory.CreateDirectory(dir);
             var json = JsonSerializer.Serialize(new { accessToken = _accessToken, phone = _savedPhone });
             File.WriteAllText(TokenFilePath, json);
+            // 记录本次写入时间，避免随后的热加载重复读取自己的写入
+            _tokenFileLastWrite = File.GetLastWriteTimeUtc(TokenFilePath);
         }
         catch { /* 保存失败不影响主流程 */ }
+    }
+
+    /// <summary>
+    /// 热加载Token文件：其他进程（如 WPF 桌面端）登录后写入了新Token，
+    /// 本进程（WebApi）在下次访问时自动同步，无需重启。
+    /// </summary>
+    private void ReloadTokenIfChanged()
+    {
+        try
+        {
+            if (!File.Exists(TokenFilePath)) return;
+
+            var lastWrite = File.GetLastWriteTimeUtc(TokenFilePath);
+            if (lastWrite == _tokenFileLastWrite) return;
+
+            var json = File.ReadAllText(TokenFilePath);
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            var access = root.TryGetProperty("accessToken", out var at) ? at.GetString() : null;
+            var phone = root.TryGetProperty("phone", out var p) ? p.GetString() : null;
+
+            if (!string.Equals(access, _accessToken, StringComparison.Ordinal) ||
+                !string.Equals(phone, _savedPhone, StringComparison.Ordinal))
+            {
+                _accessToken = access;
+                _savedPhone = phone;
+                Log.Information("品秀 Token 已从文件热加载同步（登录状态: {LoggedIn}）", !string.IsNullOrEmpty(_accessToken));
+            }
+            _tokenFileLastWrite = lastWrite;
+        }
+        catch (Exception ex)
+        {
+            // 文件可能正被其他进程写入（读到半截JSON），忽略本次，下次访问重试
+            Log.Debug(ex, "品秀 Token 热加载失败，忽略本次");
+        }
     }
 
     #endregion
@@ -170,6 +218,9 @@ public class PinxiuDataSource : IVinDataSource
     /// <summary>发送带认证的请求，401时验证Token过期状态再决定是否清空</summary>
     private async Task<HttpResponseMessage> SendWithAuthAsync(HttpRequestMessage request, CancellationToken ct)
     {
+        // 先同步其他进程写入的Token，避免使用过期Token
+        ReloadTokenIfChanged();
+
         var response = await _httpClient.SendAsync(request, ct);
 
         if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)

@@ -98,6 +98,24 @@ public class Program
         builder.Services.AddTransient<IAuthService, QP11.Services.AuthService>();
         builder.Services.AddTransient<IPartQueryService, QP11.Services.PartQueryService>();
 
+        // 配件详情页缓存 + VIN 本地库存匹配（/vinfit 详情页与 /api/vin/fitment 共用）
+        builder.Services.AddMemoryCache();
+        builder.Services.AddSingleton<IVinLocalMatchService, QP11.Services.VinLocalMatchService>();
+
+        // VIN 查询服务（供微信机器人 /api/vin/decode 复用桌面端品秀/318car 数据源）
+        builder.Services.AddSingleton<IVinQueryService>(sp =>
+        {
+            var cfg = sp.GetRequiredService<IConfiguration>();
+            var vinClient = new HttpClient();
+            var sources = new List<IVinDataSource>
+            {
+                new QP11.Services.VinQueryService(vinClient, cfg)
+            };
+            if (bool.TryParse(cfg["Pinxiu:Enabled"], out var pinxiuOn) && pinxiuOn)
+                sources.Add(new QP11.Services.PinxiuDataSource(vinClient, cfg));
+            return new QP11.Services.CompositeVinQueryService(sources);
+        });
+
         var app = builder.Build();
 
         // 初始化数据库连接工厂
@@ -131,23 +149,46 @@ public class Program
             });
         });
 
-        // Web端登录认证中间件：所有 /api/ 请求（除 /api/auth/*、/api/printer/* 外）需携带有效 Token
-        // /api/printer/* 为桌面客户端网络打印接口，使用 X-Print-Key 共享密钥自行鉴权
+        // Web端认证中间件：
+        //  - /api/auth/* 放行
+        //  - /api/printer/* 为桌面客户端网络打印接口，使用 X-Print-Key 自行鉴权
+        //  - /api/vin/*、/api/wechat-bot/* 为机器人专用接口，使用 X-Bot-Key 内部密钥
+        //  - 其余 /api/* 需携带有效用户 Token
         app.Use(async (context, next) =>
         {
             var path = context.Request.Path.Value ?? "";
-            if (path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase) &&
-                !path.StartsWith("/api/auth/", StringComparison.OrdinalIgnoreCase) &&
-                !path.StartsWith("/api/printer/", StringComparison.OrdinalIgnoreCase))
+            if (!path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase) ||
+                path.StartsWith("/api/auth/", StringComparison.OrdinalIgnoreCase) ||
+                path.StartsWith("/api/printer/", StringComparison.OrdinalIgnoreCase))
             {
-                var token = context.Request.Headers["Authorization"].ToString().Replace("Bearer ", "");
-                if (string.IsNullOrEmpty(token) || TokenStore.Get(token) == null)
+                await next();
+                return;
+            }
+
+            // 机器人专用接口：X-Bot-Key 校验（BotApiKey 未配置时一律拒绝，避免空密钥放行）
+            if (path.StartsWith("/api/vin/", StringComparison.OrdinalIgnoreCase) ||
+                path.StartsWith("/api/wechat-bot/", StringComparison.OrdinalIgnoreCase))
+            {
+                var expectedKey = context.RequestServices.GetRequiredService<IConfiguration>()["WechatBot:BotApiKey"] ?? "";
+                var botKey = context.Request.Headers["X-Bot-Key"].ToString();
+                if (string.IsNullOrEmpty(expectedKey) || !string.Equals(botKey, expectedKey, StringComparison.Ordinal))
                 {
                     context.Response.StatusCode = 401;
                     context.Response.ContentType = "application/json";
-                    await context.Response.WriteAsync(System.Text.Json.JsonSerializer.Serialize(new { error = "未登录或登录已过期" }));
+                    await context.Response.WriteAsync(System.Text.Json.JsonSerializer.Serialize(new { error = "未授权的机器人接口访问" }));
                     return;
                 }
+                await next();
+                return;
+            }
+
+            var token = context.Request.Headers["Authorization"].ToString().Replace("Bearer ", "");
+            if (string.IsNullOrEmpty(token) || TokenStore.Get(token) == null)
+            {
+                context.Response.StatusCode = 401;
+                context.Response.ContentType = "application/json";
+                await context.Response.WriteAsync(System.Text.Json.JsonSerializer.Serialize(new { error = "未登录或登录已过期" }));
+                return;
             }
             await next();
         });

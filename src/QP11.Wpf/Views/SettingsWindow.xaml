@@ -68,5 +68,161 @@
                 <TextBlock x:Name="txtUpdateStatus" Text="" Foreground="Gray" Margin="0,10,0,0"/>
             </StackPanel>
         </TabItem>
+        <TabItem Header="微信机器人">
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                <StackPanel Margin="10">
+                    <CheckBox x:Name="chkWechatBotEnabled" Content="启用微信车架号机器人" Margin="0,2,0,8"/>
+
+                    <GroupBox Header="运行控制" Padding="8">
+                        <StackPanel Margin="6">
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                                <TextBlock Text="状态：" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="txtBotStatus" Text="未运行" FontWeight="Bold" Foreground="Gray"
+                                           VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                <Button x:Name="btnBotStart" Content="启动机器人" Padding="10,3" Click="BtnBotStart_Click"/>
+                                <Button x:Name="btnBotStop" Content="停止" Padding="10,3" Margin="8,0,0,0"
+                                        IsEnabled="False" Click="BtnBotStop_Click"/>
+                                <Button x:Name="btnRefreshGroups" Content="刷新群列表" Padding="10,3" Margin="8,0,0,0"
+                                        Click="BtnRefreshGroups_Click"/>
+                            </StackPanel>
+
+                            <Grid Margin="0,2,0,6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="90"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+                                <TextBlock Text="机器人目录:" VerticalAlignment="Center" Margin="0,3"/>
+                                <TextBox x:Name="txtBotDir" Grid.Column="1" Margin="0,3"/>
+                                <TextBlock Grid.Row="1" Text="Python:" VerticalAlignment="Center" Margin="0,3"/>
+                                <TextBox x:Name="txtPythonExe" Grid.Row="1" Grid.Column="1" Margin="0,3"/>
+                            </Grid>
+
+                            <TextBlock Text="监听群（勾选才监听，未勾选不处理）" Margin="0,2,0,4"/>
+                            <Border BorderBrush="#DDDDDD" BorderThickness="1" MaxHeight="130">
+                                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                    <StackPanel x:Name="pnlGroups" Margin="6"/>
+                                </ScrollViewer>
+                            </Border>
+                            <TextBlock x:Name="txtGroupHint" FontSize="11" Foreground="Gray" Margin="0,4,0,0"
+                                       Text="点“刷新群列表”从微信读取会话；保存后机器人 1 分钟内应用"/>
+                        </StackPanel>
+                    </GroupBox>
+
+                    <GroupBox Header="图片识别 LLM（用于识别车架号图片）" Padding="8" Margin="0,10,0,0">
+                        <Grid Margin="6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="90"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+
+                            <TextBlock Text="服务商:" VerticalAlignment="Center" Margin="0,4"/>
+                            <ComboBox x:Name="cboLlmProvider" Grid.Column="1" Margin="0,4">
+                                <ComboBoxItem Content="通义千问" Tag="qwen"/>
+                                <ComboBoxItem Content="豆包" Tag="doubao"/>
+                                <ComboBoxItem Content="OpenAI" Tag="openai"/>
+                                <ComboBoxItem Content="自定义" Tag="custom"/>
+                            </ComboBox>
+
+                            <TextBlock Grid.Row="1" Text="API Key:" VerticalAlignment="Center" Margin="0,4"/>
+                            <PasswordBox x:Name="txtLlmApiKey" Grid.Row="1" Grid.Column="1" Margin="0,4"/>
+
+                            <TextBlock Grid.Row="2" Text="接口地址:" VerticalAlignment="Center" Margin="0,4"/>
+                            <TextBox x:Name="txtLlmBaseUrl" Grid.Row="2" Grid.Column="1" Margin="0,4"/>
+
+                            <TextBlock Grid.Row="3" Text="模型名称:" VerticalAlignment="Center" Margin="0,4"/>
+                            <TextBox x:Name="txtLlmModel" Grid.Row="3" Grid.Column="1" Margin="0,4"/>
+                        </Grid>
+                    </GroupBox>
+
+                    <GroupBox Header="接口鉴权（机器人服务调用本系统 VIN 接口的内部密钥）" Padding="8" Margin="0,10,0,0">
+                        <Grid Margin="6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="90"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="密钥:" VerticalAlignment="Center"/>
+                            <Grid Grid.Column="1">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <PasswordBox x:Name="txtBotApiKey"/>
+                                <Button Grid.Column="1" Content="生成" Width="60" Margin="6,0,0,0" Click="BtnGenerateBotKey_Click"/>
+                            </Grid>
+                        </Grid>
+                    </GroupBox>
+
+                    <GroupBox Header="OCR 识别" Padding="8" Margin="0,10,0,0">
+                        <StackPanel Margin="6">
+                            <CheckBox x:Name="chkEnhanceOcr" Margin="0,2"
+                                      Content="小字增强识别（标题 / 会话名 / 发送者名）"/>
+                            <TextBlock TextWrapping="Wrap" FontSize="11" Foreground="Gray" Margin="0,4,0,0"
+                                       Text="开启后，标题、会话列表、发送者名在普通识别失败时会自动放大 2 倍并增强对比度重试，识别更准但稍慢；消息正文不受影响。"/>
+                        </StackPanel>
+                    </GroupBox>
+
+                    <GroupBox Header="回复模板" Padding="8" Margin="0,10,0,0">
+                        <StackPanel Margin="6">
+                            <TextBlock TextWrapping="Wrap" FontSize="11" Foreground="Gray"
+                                       Text="群聊回复会自动 @ 发送者，模板正文无需再写 @。可用占位符：{nick} 客户昵称、{vin} 车架号、{brand} 品牌、{series} 系列、{models} 车型、{displacement} 排量、{engine} 发动机"/>
+                            <TextBox x:Name="txtReplyTemplate" AcceptsReturn="True" TextWrapping="Wrap" Height="110"
+                                     VerticalScrollBarVisibility="Auto" Margin="0,6,0,0"/>
+                        </StackPanel>
+                    </GroupBox>
+
+                    <GroupBox Header="配件卡片（VIN 解析后附带适配清单）" Padding="8" Margin="0,10,0,0">
+                        <Grid Margin="6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="110"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+
+                            <CheckBox x:Name="chkFitmentEnabled" Grid.ColumnSpan="2" Content="启用配件卡片" Margin="0,2"/>
+
+                            <TextBlock Grid.Row="1" Text="详情页地址:" VerticalAlignment="Center" Margin="0,4"/>
+                            <TextBox x:Name="txtFitmentBaseUrl" Grid.Row="1" Grid.Column="1" Margin="0,4"/>
+
+                            <TextBlock Grid.Row="2" Text="链接密钥:" VerticalAlignment="Center" Margin="0,4"/>
+                            <Grid Grid.Row="2" Grid.Column="1" Margin="0,4">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBox x:Name="txtFitmentSecret"/>
+                                <Button Grid.Column="1" Content="生成" Width="60" Margin="6,0,0,0"
+                                        Click="BtnGenerateFitmentSecret_Click"/>
+                            </Grid>
+
+                            <TextBlock Grid.Row="3" Text="链接有效期(小时):" VerticalAlignment="Center" Margin="0,4"/>
+                            <TextBox x:Name="txtFitmentHours" Grid.Row="3" Grid.Column="1" Margin="0,4"/>
+
+                            <TextBlock Grid.Row="4" Grid.ColumnSpan="2" TextWrapping="Wrap" FontSize="11"
+                                       Foreground="Gray" Margin="0,4,0,0"
+                                       Text="填写说明：&#10;1. 详情页地址：填业务员点开链接时要访问的那台电脑（已安装并运行 QP11），例如 http://192.168.1.111:5000，端口固定 5000。&#10;2. 链接密钥：相当于链接的“防伪密码”，点“生成”即可。还需要把同一串密钥填到那台电脑 QP11 配置文件里的 WechatBot → Fitment → LinkSecret，两边完全一致才能打开链接，否则会提示“链接无效”。&#10;3. 机器人和 QP11 装在同一台电脑时，不用另外设置。"/>
+                        </Grid>
+                    </GroupBox>
+
+                    <Button Content="保 存" Width="90" Height="30" HorizontalAlignment="Left" Margin="0,12,0,0"
+                            Click="BtnSaveWechatBot_Click"/>
+                </StackPanel>
+            </ScrollViewer>
+        </TabItem>
     </TabControl>
 </Window>

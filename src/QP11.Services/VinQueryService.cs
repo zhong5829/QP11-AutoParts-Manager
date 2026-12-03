@@ -26,6 +26,8 @@ public class VinQueryService : IVinDataSource
     private string? _refreshToken;
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
     private DateTime _lastRefreshTime = DateTime.MinValue;
+    /// <summary>Token文件上次读取的写入时间，用于热加载其他进程（如 WPF）写入的新Token</summary>
+    private DateTime _tokenFileLastWrite = DateTime.MinValue;
 
     // Token持久化文件路径
     private static readonly string TokenFilePath = Path.Combine(
@@ -33,7 +35,15 @@ public class VinQueryService : IVinDataSource
 
     public string SourceName => "318car";
 
-    public bool IsLoggedIn => !string.IsNullOrEmpty(_accessToken);
+    public bool IsLoggedIn
+    {
+        get
+        {
+            // 访问时先热加载：WebApi 与 WPF 是不同实例，WPF 登录/续期后需同步生效
+            ReloadTokenIfChanged();
+            return !string.IsNullOrEmpty(_accessToken);
+        }
+    }
 
     public event EventHandler? LoginStatusChanged;
 
@@ -136,6 +146,7 @@ public class VinQueryService : IVinDataSource
             var root = doc.RootElement;
             _accessToken = root.TryGetProperty("accessToken", out var at) ? at.GetString() : null;
             _refreshToken = root.TryGetProperty("refreshToken", out var rt) ? rt.GetString() : null;
+            _tokenFileLastWrite = File.GetLastWriteTimeUtc(path);
         }
         catch { /* 加载失败不影响启动 */ }
     }
@@ -149,8 +160,45 @@ public class VinQueryService : IVinDataSource
             Directory.CreateDirectory(dir);
             var json = JsonSerializer.Serialize(new { accessToken = _accessToken, refreshToken = _refreshToken });
             File.WriteAllText(TokenFilePath, json);
+            // 记录本次写入时间，避免随后的热加载重复读取自己的写入
+            _tokenFileLastWrite = File.GetLastWriteTimeUtc(TokenFilePath);
         }
         catch { /* 保存失败不影响主流程 */ }
+    }
+
+    /// <summary>
+    /// 热加载Token文件：其他进程（如 WPF 桌面端）登录或续期后写入了新Token，
+    /// 本进程（WebApi）在下次访问时自动同步，无需重启。
+    /// </summary>
+    private void ReloadTokenIfChanged()
+    {
+        try
+        {
+            if (!File.Exists(TokenFilePath)) return;
+
+            var lastWrite = File.GetLastWriteTimeUtc(TokenFilePath);
+            if (lastWrite == _tokenFileLastWrite) return;
+
+            var json = File.ReadAllText(TokenFilePath);
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            var access = root.TryGetProperty("accessToken", out var at) ? at.GetString() : null;
+            var refresh = root.TryGetProperty("refreshToken", out var rt) ? rt.GetString() : null;
+
+            if (!string.Equals(access, _accessToken, StringComparison.Ordinal) ||
+                !string.Equals(refresh, _refreshToken, StringComparison.Ordinal))
+            {
+                _accessToken = access;
+                _refreshToken = refresh;
+                Log.Information("318car Token 已从文件热加载同步（登录状态: {LoggedIn}）", !string.IsNullOrEmpty(_accessToken));
+            }
+            _tokenFileLastWrite = lastWrite;
+        }
+        catch (Exception ex)
+        {
+            // 文件可能正被其他进程写入（读到半截JSON），忽略本次，下次访问重试
+            Log.Debug(ex, "318car Token 热加载失败，忽略本次");
+        }
     }
 
     private string ApiBase => _config["VinQuery:ApiBaseUrl"] ?? "https://mp.318car.com";
@@ -172,6 +220,9 @@ public class VinQueryService : IVinDataSource
     /// <summary>发送带认证的请求，Token快过期时主动续期，401时刷新重试</summary>
     private async Task<HttpResponseMessage> SendWithAuthAsync(HttpRequestMessage request, CancellationToken ct)
     {
+        // 先同步其他进程写入的Token，避免使用过期Token
+        ReloadTokenIfChanged();
+
         // 主动续期：Token距过期不足2小时时提前刷新，避免使用中过期
         await TryPreRefreshAsync(ct);
 

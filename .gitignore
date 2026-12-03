@@ -26,6 +26,13 @@ _temp/
 logs/
 *.log
 
+# ===== 微信机器人服务（bot/）运行时产物 =====
+__pycache__/
+*.pyc
+bot/config.json
+bot/cache/
+bot/wx_backend/__pycache__/
+
 # ===== Tools 工具项目的构建产物 =====
 Tools/**/bin/
 Tools/**/obj/

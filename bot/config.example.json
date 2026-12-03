@@ -1,0 +1,37 @@
+{
+  "backend": {
+    "poll_seconds": 3,
+    "watch_groups": ["要监听的微信群名（必须与微信左侧会话列表中的名称一致）"],
+    "watch_private": [],
+    "bot_name": "机器人在群里的微信昵称（require_at_in_group=true 时才需要）",
+    "require_at_in_group": false,
+    "mention_reply": true,
+    "skip_history_on_start": true
+  },
+  "image_vision": {
+    "enabled": true,
+    "x_ratio": 0.55,
+    "y_offset": 30,
+    "wait_seconds": 1.0,
+    "timeout_seconds": 60
+  },
+  "admin": {
+    "names": [],
+    "bind_keywords": ["绑定管理员"],
+    "unbind_keywords": ["解绑管理员"],
+    "enable_keywords": ["开启监听"],
+    "disable_keywords": ["关闭监听"],
+    "status_keywords": ["监听状态"]
+  },
+  "qp11": {
+    "base_url": "http://127.0.0.1:5000",
+    "bot_api_key": "在桌面端【系统设置 → 微信机器人】里点“生成”后粘贴到这里",
+    "timeout_seconds": 30,
+    "config_refresh_seconds": 300
+  },
+  "behavior": {
+    "dedupe_seconds": 600
+  },
+  "fallback_reply_template": "车架号 {vin} 解析结果：\n品牌：{brand}\n系列：{series}\n车型：{models}\n排量：{displacement}\n发动机：{engine}",
+  "log_level": "INFO"
+}
