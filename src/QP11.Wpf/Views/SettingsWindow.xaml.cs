@@ -270,6 +270,264 @@ public partial class SettingsWindow : Window
 
     #endregion
 
+    #region 微信机器人一键自检与修复
+
+    /// <summary>机器人 Python 依赖清单（与 bot/requirements.txt 保持一致）</summary>
+    private static readonly string[] BotPythonDeps = { "httpx", "PIL", "numpy", "rapidocr", "onnxruntime", "pyautogui", "pyperclip" };
+    private const string PipMirror = "https://pypi.tuna.tsinghua.edu.cn/simple";
+    private const string DefaultBotBaseUrl = "http://127.0.0.1:5000";
+
+    private sealed class BotSelfCheckResult
+    {
+        public bool ScriptExists;
+        public bool RequirementsExists;
+        public bool ExampleConfigExists;
+        public bool ConfigExists;
+        public bool ApiKeyMatch;
+        public bool BaseUrlSet;
+        public bool PythonOk;
+        public string PythonError = "";
+        public List<string> MissingDeps = new();
+
+        public bool AllOk => ScriptExists && RequirementsExists && ExampleConfigExists
+                             && ConfigExists && ApiKeyMatch && BaseUrlSet && PythonOk && MissingDeps.Count == 0;
+    }
+
+    /// <summary>读取 bot/config.json 顶层对象；文件缺失或解析失败返回 null</summary>
+    private JsonObject? ReadBotConfigJson(string botDir)
+    {
+        try
+        {
+            var path = Path.Combine(botDir, "config.json");
+            if (!File.Exists(path)) return null;
+            return JsonNode.Parse(File.ReadAllText(path))?.AsObject();
+        }
+        catch { return null; }
+    }
+
+    /// <summary>运行 Python 命令并捕获输出（ASCII 输出，不做编码指定）</summary>
+    private static async Task<(bool Ok, string Output)> RunPythonAsync(string python, string arguments, string workDir, int timeoutSeconds)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = python,
+                Arguments = arguments,
+                WorkingDirectory = workDir,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+            };
+            using var p = Process.Start(psi)!;
+            var outTask = p.StandardOutput.ReadToEndAsync();
+            var errTask = p.StandardError.ReadToEndAsync();
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
+            try { await p.WaitForExitAsync(cts.Token); }
+            catch (OperationCanceledException)
+            {
+                try { p.Kill(entireProcessTree: true); } catch { }
+                return (false, "执行超时");
+            }
+            var stdout = await outTask;
+            var stderr = await errTask;
+            return (p.ExitCode == 0, (p.ExitCode == 0 ? stdout : stderr).Trim());
+        }
+        catch (Exception ex)
+        {
+            return (false, ex.Message);
+        }
+    }
+
+    /// <summary>一键自检：脚本/配置/密钥/Python/依赖逐项检查，结果弹窗展示</summary>
+    private async void BtnSelfCheck_Click(object sender, RoutedEventArgs e)
+    {
+        var dir = txtBotDir.Text.Trim();
+        btnSelfCheck.IsEnabled = false;
+        txtCheckHint.Text = "正在自检...";
+        try
+        {
+            var r = await RunSelfCheckAsync(dir);
+            ShowCheckReport(r);
+        }
+        catch (Exception ex)
+        {
+            Serilog.Log.Warning(ex, "微信机器人自检失败");
+            MessageBox.Show($"自检失败：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            btnSelfCheck.IsEnabled = true;
+            txtCheckHint.Text = "";
+        }
+    }
+
+    /// <summary>执行全部自检项</summary>
+    private async Task<BotSelfCheckResult> RunSelfCheckAsync(string dir)
+    {
+        var r = new BotSelfCheckResult();
+
+        r.ScriptExists = File.Exists(Path.Combine(dir, "wechat_vin_bot.py"));
+        r.RequirementsExists = File.Exists(Path.Combine(dir, "requirements.txt"));
+        r.ExampleConfigExists = File.Exists(Path.Combine(dir, "config.example.json"));
+
+        var cfg = ReadBotConfigJson(dir);
+        r.ConfigExists = cfg != null;
+        var expectedKey = txtBotApiKey.Password;
+        var actualKey = cfg?["qp11"]?["bot_api_key"]?.ToString() ?? "";
+        r.ApiKeyMatch = cfg != null && !string.IsNullOrEmpty(actualKey) && actualKey == expectedKey;
+        var baseUrl = cfg?["qp11"]?["base_url"]?.ToString() ?? "";
+        r.BaseUrlSet = cfg != null && !string.IsNullOrWhiteSpace(baseUrl);
+
+        var python = string.IsNullOrWhiteSpace(txtPythonExe.Text) ? "python" : txtPythonExe.Text.Trim();
+        var (verOk, verOut) = await RunPythonAsync(python, "--version", dir, 15);
+        r.PythonOk = verOk;
+        if (!verOk) r.PythonError = verOut;
+        else
+        {
+            // 逐模块探测依赖（find_spec 不真正导入，速度快且不会因缺依赖报 ImportError）
+            var mods = string.Join(",", BotPythonDeps);
+            var cmd = $"-c \"import importlib.util as u; mods=['{mods}']; print('MISSING:' + ','.join(m for m in mods if u.find_spec(m) is None))\"";
+            var (depOk, depOut) = await RunPythonAsync(python, cmd, dir, 30);
+            if (depOk)
+            {
+                var line = depOut.Split('\n').FirstOrDefault(l => l.StartsWith("MISSING:"));
+                r.MissingDeps = line?["MISSING:".Length..]
+                    .Split(',', StringSplitOptions.RemoveEmptyEntries).ToList() ?? new List<string>();
+            }
+            else
+            {
+                r.PythonOk = false;
+                r.PythonError = depOut;
+            }
+        }
+        return r;
+    }
+
+    /// <summary>自检报告弹窗</summary>
+    private void ShowCheckReport(BotSelfCheckResult r, string title = "自检结果")
+    {
+        var sb = new StringBuilder();
+        void Row(bool ok, string label) => sb.AppendLine((ok ? "[通过] " : "[异常] ") + label);
+        Row(r.ScriptExists, "机器人脚本 wechat_vin_bot.py");
+        Row(r.RequirementsExists, "依赖清单 requirements.txt");
+        Row(r.ExampleConfigExists, "配置模板 config.example.json");
+        Row(r.ConfigExists, "机器人配置 config.json");
+        Row(r.ApiKeyMatch, "接口密钥与桌面端一致");
+        Row(r.BaseUrlSet, "机器人服务地址 qp11.base_url");
+        Row(r.PythonOk, "Python 可执行" + (r.PythonOk ? "" : "（" + r.PythonError + "）"));
+        sb.AppendLine(r.MissingDeps.Count == 0
+            ? "[通过] Python 依赖完整"
+            : $"[异常] 缺少 Python 依赖：{string.Join("、", r.MissingDeps)}");
+
+        var fixable = r.ScriptExists && r.RequirementsExists && r.PythonOk;
+        sb.AppendLine();
+        sb.AppendLine(fixable
+            ? (r.AllOk ? "全部通过，可以启动机器人。" : "以上异常均可点击「一键修复」自动处理。")
+            : "存在无法自动修复的问题：脚本/依赖清单缺失请重新安装程序（2.2.47 以上）；Python 缺失请安装 Python 3.10+ 并加入 PATH。");
+        MessageBox.Show(sb.ToString(), title, MessageBoxButton.OK,
+            r.AllOk ? MessageBoxImage.Information : MessageBoxImage.Warning);
+    }
+
+    /// <summary>一键修复：config.json 补建、密钥/服务地址写入、Python 依赖自动安装，完成后重新自检</summary>
+    private async void BtnFixBot_Click(object sender, RoutedEventArgs e)
+    {
+        var dir = txtBotDir.Text.Trim();
+        btnFixBot.IsEnabled = false;
+        try
+        {
+            var r = await RunSelfCheckAsync(dir);
+
+            // 1) 无法自动修复项先拦截
+            if (!r.ScriptExists || !r.RequirementsExists)
+            {
+                MessageBox.Show("机器人脚本或依赖清单缺失，无法自动修复。\n请重新安装/更新程序（2.2.47 以上），安装包已内置 bot 目录。",
+                    "一键修复", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            if (!r.PythonOk)
+            {
+                MessageBox.Show($"Python 不可执行，无法自动修复。\n请安装 Python 3.10+（勾选 Add to PATH）后重试。\n\n错误：{r.PythonError}",
+                    "一键修复", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            // 2) config.json 缺失 → 从模板复制并注入服务地址/密钥
+            var cfg = ReadBotConfigJson(dir);
+            var configPath = Path.Combine(dir, "config.json");
+            if (cfg == null)
+            {
+                if (!r.ExampleConfigExists)
+                {
+                    MessageBox.Show("缺少配置模板 config.example.json，无法创建配置。\n请重新安装程序。", "一键修复",
+                        MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+                cfg = JsonNode.Parse(File.ReadAllText(Path.Combine(dir, "config.example.json")))?.AsObject()
+                      ?? new JsonObject();
+                txtCheckHint.Text = "已创建 config.json";
+            }
+            if (cfg["qp11"] is not JsonObject qp11)
+            {
+                qp11 = new JsonObject();
+                cfg["qp11"] = qp11;
+            }
+            var changed = false;
+            if (string.IsNullOrWhiteSpace(qp11["base_url"]?.ToString()))
+            {
+                qp11["base_url"] = DefaultBotBaseUrl;
+                changed = true;
+            }
+            var expectedKey = txtBotApiKey.Password;
+            if (!string.IsNullOrEmpty(expectedKey) && qp11["bot_api_key"]?.ToString() != expectedKey)
+            {
+                qp11["bot_api_key"] = expectedKey;
+                changed = true;
+            }
+            if (changed || !File.Exists(configPath))
+            {
+                File.WriteAllText(configPath,
+                    cfg.ToJsonString(new JsonSerializerOptions { WriteIndented = true }),
+                    new UTF8Encoding(false));
+                txtCheckHint.Text = "配置已写入 config.json";
+            }
+
+            // 3) 缺失依赖 → pip 自动安装（可能数分钟）
+            var python = string.IsNullOrWhiteSpace(txtPythonExe.Text) ? "python" : txtPythonExe.Text.Trim();
+            if (r.MissingDeps.Count > 0)
+            {
+                txtCheckHint.Text = $"正在安装缺失依赖（{string.Join("、", r.MissingDeps)}），可能需要几分钟...";
+                var reqPath = Path.Combine(dir, "requirements.txt");
+                var (ok, output) = await RunPythonAsync(python,
+                    $"-m pip install -r \"{reqPath}\" -i {PipMirror} --disable-pip-version-check", dir, 600);
+                if (!ok)
+                {
+                    MessageBox.Show($"依赖安装失败，请检查网络后重试。\n\n错误：{output}", "一键修复",
+                        MessageBoxButton.OK, MessageBoxImage.Error);
+                    return;
+                }
+                txtCheckHint.Text = "依赖安装完成，正在复查...";
+            }
+
+            // 4) 重新自检确认
+            var after = await RunSelfCheckAsync(dir);
+            ShowCheckReport(after, "修复后自检结果");
+            txtCheckHint.Text = after.AllOk ? "修复完成，全部通过，可以启动机器人" : "仍有未通过项，请查看自检结果";
+        }
+        catch (Exception ex)
+        {
+            Serilog.Log.Warning(ex, "微信机器人一键修复失败");
+            MessageBox.Show($"修复失败：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            btnFixBot.IsEnabled = true;
+        }
+    }
+
+    #endregion
+
     #region 微信机器人配置
 
     /// <summary>加载微信机器人配置（appsettings.json 的 WechatBot 节）</summary>

@@ -86,6 +86,14 @@
                                         Click="BtnRefreshGroups_Click"/>
                             </StackPanel>
 
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                                <Button x:Name="btnSelfCheck" Content="一键自检" Padding="10,3" Click="BtnSelfCheck_Click"/>
+                                <Button x:Name="btnFixBot" Content="一键修复" Padding="10,3" Margin="8,0,0,0"
+                                        Click="BtnFixBot_Click"/>
+                                <TextBlock x:Name="txtCheckHint" VerticalAlignment="Center" Margin="8,0,0,0"
+                                           FontSize="11" Foreground="Gray"/>
+                            </StackPanel>
+
                             <Grid Margin="0,2,0,6">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="90"/>
