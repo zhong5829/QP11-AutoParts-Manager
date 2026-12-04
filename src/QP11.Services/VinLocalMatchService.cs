@@ -282,11 +282,15 @@ public class VinLocalMatchService : IVinLocalMatchService
 
     #region 同义词 & 关键词提取
 
+    /// <summary>方位字：输入带方位时必须命中同方位目标，避免「右半轴」退回匹配所有半轴</summary>
+    private static readonly char[] _positionChars = ['左', '右', '前', '后', '上', '下', '内', '外'];
+
     /// <summary>配件名称同义词组（同组内任一词匹配均视为匹配）</summary>
     private static readonly string[][] _synonymGroups =
     [
         ["避震器", "减振器", "减震器", "减"],
-        ["悬挂", "控制臂", "摆臂"],
+        ["悬挂", "控制臂", "摆臂", "三角臂", "下支臂", "下直臂", "上支臂", "上弯臂", "上直臂"],
+        ["球头", "外拉杆", "内拉杆", "拉杆球头", "小拉杆", "平衡杆球头", "小连杆"],
         ["衬套", "胶套", "衬胶", "胶垫"],
         ["平衡杆", "稳定杆"],
         ["开口胶", "开口衬套"],
@@ -294,22 +298,61 @@ public class VinLocalMatchService : IVinLocalMatchService
         ["支臂", "支杆"],
         ["轮毂单元", "轮轴承", "轮毂轴承"],
         ["机脚", "机脚胶", "机脚垫", "减震机脚"],
+        ["半轴", "左半轴", "右半轴", "半轴总成", "左边半轴", "右边半轴",
+         "前半轴", "后半轴", "后左半轴", "后右半轴"],
+        ["球笼", "外球笼", "内球笼", "前外球笼"],
     ];
 
-    /// <summary>检查关键词是否能通过同义词匹配目标字符串</summary>
+    /// <summary>
+    /// 检查关键词是否能通过同义词匹配目标字符串。
+    /// 多个组都能命中时按“最长匹配”选组，避免短词串组：
+    /// 「拉杆球头」走球头组，单说「拉杆」仍走拉杆组；「平衡杆」走平衡杆组，「平衡杆球头」走球头组。
+    /// </summary>
     public static bool MatchWithSynonym(string keyword, string target)
     {
+        if (string.IsNullOrEmpty(keyword) || string.IsNullOrEmpty(target)) return false;
         if (target.Contains(keyword, StringComparison.OrdinalIgnoreCase)) return true;
+
+        string[]? exactGroup = null;
+        string[]? bestGroup = null;
+        int bestLen = -1;
         foreach (var group in _synonymGroups)
         {
-            bool kwInGroup = false;
+            int len = 0;
+            bool exact = false;
             foreach (var syn in group)
-                if (keyword.Contains(syn, StringComparison.OrdinalIgnoreCase) ||
-                    syn.Contains(keyword, StringComparison.OrdinalIgnoreCase)) { kwInGroup = true; break; }
-            if (!kwInGroup) continue;
-            foreach (var syn in group)
-                if (target.Contains(syn, StringComparison.OrdinalIgnoreCase)) return true;
-            break;
+            {
+                if (syn.Equals(keyword, StringComparison.OrdinalIgnoreCase))
+                {
+                    exact = true;
+                    if (syn.Length > len) len = syn.Length;
+                }
+                else if (keyword.Contains(syn, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (syn.Length > len) len = syn.Length;
+                }
+                else if (syn.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (keyword.Length > len) len = keyword.Length;
+                }
+            }
+            // 词与组内某词完全相等时优先该组（如「支臂」走支臂组，不因「下支臂」更长而串到摆臂组）
+            if (exact && exactGroup == null) exactGroup = group;
+            if (len > bestLen)
+            {
+                bestLen = len;
+                bestGroup = group;
+            }
+        }
+        var matched = exactGroup ?? bestGroup;
+        if (matched == null) return false;
+        // 输入带方位字（左/右/前/后/上/下/内/外）时，目标也必须带相同方位，
+        // 否则「右边半轴」会经同组的「半轴」退回命中「半轴杆」。
+        var positions = keyword.Where(c => _positionChars.Contains(c)).Distinct().ToArray();
+        foreach (var syn in matched)
+        {
+            if (!target.Contains(syn, StringComparison.OrdinalIgnoreCase)) continue;
+            if (positions.Length == 0 || positions.All(c => target.Contains(c))) return true;
         }
         return false;
     }

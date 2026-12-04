@@ -123,7 +123,9 @@ public partial class SettingsWindow : Window
         if (running && _awaitingStart)
         {
             _awaitingStart = false;
-            txtGroupHint.Text = "机器人运行中（监听群变更 1 分钟内生效）";
+            // 仅当仍在显示启动提示时才覆盖，避免打断“刷新群列表”等操作的结果
+            if (txtGroupHint.Text.StartsWith("启动中", StringComparison.Ordinal))
+                txtGroupHint.Text = "机器人运行中（监听群变更 1 分钟内生效）";
         }
         else if (!running && _awaitingStart && (DateTime.Now - _startedAt).TotalSeconds > 20)
         {
@@ -1030,7 +1032,13 @@ public partial class SettingsWindow : Window
 
             var groups = new JsonArray();
             foreach (var g in CheckedGroups()) groups.Add(g);
-            section["WatchGroups"] = groups;
+            // 群列表一个都没加载出来时（例如没刷新过），不覆盖原有勾选，
+            // 否则会把 WatchGroups 误清空，导致机器人不再处理任何群
+            var hasGroupBoxes = pnlGroups.Children.OfType<CheckBox>().Any();
+            if (hasGroupBoxes || groups.Count > 0)
+                section["WatchGroups"] = groups;
+            else
+                Serilog.Log.Information("群列表未加载，保留原有 WatchGroups 配置不变");
 
             File.WriteAllText(configPath, json.ToJsonString(new JsonSerializerOptions
             {

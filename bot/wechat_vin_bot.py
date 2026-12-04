@@ -17,8 +17,8 @@ Hook 项目：
 用法：
     python wechat_vin_bot.py                 # 正式运行
     python wechat_vin_bot.py --selftest      # 离线自检（不连微信）
-    python wechat_vin_bot.py --probe         # 连接微信并列出会话（联调）
-    python wechat_vin_bot.py --probe --chat "群名"   # 读一次指定会话消息
+    python wechat_vin_bot.py --probe         # 列出会话（只读缓存，机器人运行中也可用）
+    python wechat_vin_bot.py --probe --chat "群名"   # 读一次指定会话消息（需连微信）
     python wechat_vin_bot.py --check-qp11    # 检查 QP11 配置接口
     python wechat_vin_bot.py --dry-run       # 只打印不发送
 """
@@ -203,9 +203,14 @@ def load_config(path: Path) -> dict[str, Any]:
         return _deep_merge(DEFAULT_CONFIG, json.load(f))
 
 
-def create_wechat_backend(cfg: dict[str, Any]) -> Any:
-    """创建 Hook 后端（唯一通道：mengyunqwq/wechat-hook 4.1.10.27）。"""
-    return create_backend("hook", hook_config=cfg.get("hook") or {})
+def create_wechat_backend(cfg: dict[str, Any], bind_callback: bool = True) -> Any:
+    """创建 Hook 后端（唯一通道：mengyunqwq/wechat-hook 4.1.10.27）。
+
+    bind_callback=False 用于 --probe：不监听回调端口、不连微信库，
+    只读本地会话缓存，机器人运行中也能刷新群列表。
+    """
+    return create_backend("hook", hook_config=cfg.get("hook") or {},
+                          bind_callback=bind_callback)
 
 
 # ---------------------------------------------------------------- 纯函数（可自检）
@@ -882,16 +887,20 @@ class VinBot:
                 pending = getattr(self.backend, "pending_chats", None)
                 if callable(pending):
                     for _cid, name, is_group in list(pending()):
+                        # 必须用 _cid（会话唯一 id）取消息：显示名可能重名或为脏数据
+                        # （如 "0000"），反查不回 id 会导致私聊消息永远取不出来
                         try:
-                            extra = self.backend.get_messages(name, include_media=True)
+                            extra = self.backend.get_messages(_cid, include_media=True)
                         except Exception as ex:  # noqa: BLE001
                             log.warning("[%s] 读取待处理会话失败: %s", name, ex)
                             continue
+                        # 回复目标同样用 _cid，确保消息能真正发回该会话
+                        target = _cid or name
                         for m in extra:
                             if stop_requested():
                                 return
                             try:
-                                await self.handle(name, m, is_group,
+                                await self.handle(target, m, is_group,
                                                   is_watched=not is_group,
                                                   allow_image=not is_group)
                             except Exception as ex:  # noqa: BLE001
@@ -990,7 +999,9 @@ def selftest() -> int:
 
 def probe(cfg: dict[str, Any], chat: str | None, json_out: bool = False) -> int:
     try:
-        backend = create_wechat_backend(cfg)
+        # 列出会话时走只读缓存：不绑回调端口、不连微信库，机器人运行中也能刷新群列表；
+        # 需要读指定会话消息（--chat）时才真正连接微信（可能占用回调端口）
+        backend = create_wechat_backend(cfg, bind_callback=bool(chat))
     except BackendUnavailableError as ex:
         print(f"微信后端不可用: {ex}", file=sys.stderr)
         return 1
@@ -1136,9 +1147,16 @@ def main() -> int:
     if args.selftest:
         return selftest()
 
-    if not acquire_single_instance():
+    # 只读探针（列会话/读消息）不写 pid、不操作微信，无需抢单实例锁，
+    # 否则机器人运行中时桌面端“刷新群列表”会被误判为重复实例而失败
+    read_only_probe = args.probe and not args.chat
+
+    if not read_only_probe and not acquire_single_instance():
         log.warning("已有一个机器人实例在运行，本次启动退出")
         return 0
+
+    if read_only_probe:
+        return probe(load_config(Path(args.config)), args.chat, args.json)
 
     clear_stop()  # 清理上次残留的停止标记
     # 先写 pid：桌面端点“启动”后立即显示运行中，不必等后端初始化

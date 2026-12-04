@@ -4,3 +4,4 @@ pillow>=10.0
 zstandard>=0.22
 pycryptodome>=3.20
 av>=12.0
+psutil>=5.9

@@ -292,7 +292,11 @@ class HookBackend:
     supports_at = True  # 支持 atlist 真 @
 
     def __init__(self, hook_config: dict[str, Any] | None = None,
-                 cache_dir: str | None = None, **_: Any):
+                 cache_dir: str | None = None, bind_callback: bool = True,
+                 **_: Any):
+        # bind_callback=False：只读本地缓存会话列表（桌面端“刷新群列表”用），
+        # 不监听回调端口、不连微信库，避免与正在运行的机器人争抢 18998 端口
+        self.bind_callback = bool(bind_callback)
         cfg = dict(hook_config or {})
         self.base_url = str(cfg.get("base_url") or "http://127.0.0.1:30001")
         self.callback_port = int(cfg.get("callback_port") or 18998)
@@ -350,9 +354,21 @@ class HookBackend:
         self._cursors: dict[str, int] = {}
         self._last_db_init = 0.0
 
+        # ---- 微信进程存活监控：重启即自动重连并重算游标 ----
+        self._wx_watch: threading.Thread | None = None
+        self._wx_watch_stop = threading.Event()
+        self._wx_last_pids: set[int] = set()
+        self._restart_since = 0.0     # 最近一次检测到微信重启的时刻
+        self._db_reset_pending = False  # 下次 _init_db 时按重启时刻重算游标
+
     # ------------------------------ 生命周期
     def connect(self) -> bool:
         self._load_names()
+        if not self.bind_callback:
+            # 只读缓存模式：不占回调端口、不连数据库，直接返回本地已知会话
+            logger.info("Hook 后端以只读缓存模式启动（会话 %d 个，不绑定回调端口）",
+                        len(self._rooms) + len(self._contacts))
+            return True
         self._start_callback_server()
 
         if not self._transport.probe():
@@ -363,16 +379,25 @@ class HookBackend:
                 "并在 config.hook 里填对 client_dir（微信客户端目录）。"
                 % self.callback_port)
 
-        if self.self_wxid_cfg:
+        # 自身 wxid：以“当前登录微信”自动识别为准，配置值仅作兜底。
+        # 配置若与自动识别不一致，说明填错了——错值会导致把用户消息当自身回显全部丢弃，
+        # 因此这里以自动识别为准，并对不一致的配置给出告警。
+        auto_self = self._guess_self_wxid()
+        if auto_self:
+            self._self_wxid = auto_self
+            if self.self_wxid_cfg and self.self_wxid_cfg != auto_self:
+                logger.warning("config.hook.self_wxid=%s 与当前登录微信 %s 不一致，已改用实际登录账号",
+                               self.self_wxid_cfg, auto_self)
+        elif self.self_wxid_cfg:
             self._self_wxid = self.self_wxid_cfg
-        else:
-            self._self_wxid = self._guess_self_wxid()
 
+        logger.info("机器人自身 wxid=%s（%s）", self._self_wxid or "未识别",
+                    "自动识别" if auto_self else "取自配置")
         logger.info("Hook 后端已连接（通道=%s，回调端口=%d，client_dir=%s）",
                     self._transport.active, self.callback_port, self.client_dir or "未配置")
         if not self._self_wxid:
-            logger.warning("未能确定机器人自身 wxid：建议在 config.hook.self_wxid 填写，"
-                           "否则可能把自己发出的消息当成用户消息处理")
+            logger.warning("未能确定机器人自身 wxid：将暂由首条消息发送者推断，"
+                           "可能把自己发出的消息当成用户消息处理")
         self._refresh_names_async()
         if self.db_poll:
             # 开启 Hook 写库通知（hook-push.on）：新会话表出现时立即重扫，不等 30 秒轮询
@@ -385,12 +410,15 @@ class HookBackend:
                 except OSError as ex:  # noqa: BLE001
                     logger.debug("创建 hook-push.on 失败: %s", ex)
             self._start_db_poller()
+        # 微信进程存活监控与收消息方式无关：回调/轮询两种模式都需在微信重启后自愈
+        self._start_wx_watch()
         return True
 
     def close(self) -> None:
         self._closed = True
         self._poll_stop.set()
         self._poll_wake.set()
+        self._wx_watch_stop.set()
         self._save_names()
         self._stop_callback_server()
 
@@ -730,10 +758,12 @@ class HookBackend:
 
         self.logged_in = True
         self._last_callback = time.time()
-        recv_wxid = str(ev.get("wxid") or "")
-        if recv_wxid and not recv_wxid.endswith(_GROUP_SUFFIX) and recv_wxid != "weixin" \
-                and not self._self_wxid:
-            self._self_wxid = recv_wxid
+        # 回调事件里的 wxid 语义不可靠（可能是发送者而非自身），不再据此推断自身身份，
+        # 否则会把用户误判为“自己”而丢弃其全部消息。自身 wxid 统一以数据库路径为准。
+        if not self._self_wxid:
+            recv_wxid = str(ev.get("wxid") or "")
+            if recv_wxid:
+                logger.debug("回调事件 wxid=%s（未采用为自身身份）", recv_wxid)
 
         msgid = str(ev.get("msgid") or "")
         ts = int(ev.get("timestamp") or 0)
@@ -919,6 +949,122 @@ class HookBackend:
                 return data
         return []
 
+    # ------------------------------ 微信进程存活监控
+    @staticmethod
+    def _weixin_pids() -> set[int]:
+        """当前 Weixin.exe 进程 PID 集合。psutil 优先，缺失或异常时退回 tasklist。"""
+        try:
+            import psutil
+            pids = set()
+            for p in psutil.process_iter(["pid", "name"]):
+                try:
+                    if (p.info.get("name") or "").lower() in ("weixin.exe", "wechat.exe"):
+                        pids.add(int(p.info["pid"]))
+                except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+                    continue
+            return pids
+        except Exception:  # noqa: BLE001
+            pass  # 未安装或调用异常：回退 tasklist
+        try:
+            out = subprocess.run(
+                ["tasklist", "/FI", "IMAGENAME eq Weixin.exe", "/FO", "CSV", "/NH"],
+                capture_output=True, text=True, timeout=8,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            pids = set()
+            for line in (out.stdout or "").splitlines():
+                parts = [x.strip('"') for x in line.split('","')]
+                if len(parts) >= 2 and parts[0].lower() == "weixin.exe" and parts[1].isdigit():
+                    pids.add(int(parts[1]))
+            return pids
+        except Exception as ex:  # noqa: BLE001
+            logger.debug("读取 Weixin 进程列表失败: %s", ex)
+            return set()
+
+    def _start_wx_watch(self) -> None:
+        if self._wx_watch and self._wx_watch.is_alive():
+            return
+        self._wx_watch_stop.clear()
+        self._wx_last_pids = self._weixin_pids()
+        self._wx_watch = threading.Thread(target=self._wx_watch_loop, daemon=True)
+        self._wx_watch.start()
+        logger.info("微信进程监控已启动（当前 PID=%s）",
+                    sorted(self._wx_last_pids) or "无")
+
+    def _wx_watch_loop(self) -> None:
+        """检测微信重启：PID 集合整体更换（旧 PID 全部消失）即判定重启。
+
+        仅在“旧 PID 与新 PID 无交集且新集合非空”时触发，避免任务管理器瞬时抖动误判。
+        """
+        while not self._closed and not self._wx_watch_stop.is_set():
+            if self._wx_watch_stop.wait(10.0):
+                break
+            cur = self._weixin_pids()
+            prev = self._wx_last_pids
+            if not cur:
+                # 微信不存在（完全退出/重启间隙）：保留 prev，等待其重新出现再比较
+                self._wx_last_pids = prev
+                continue
+            if prev and not (cur & prev):
+                logger.warning("检测到微信进程重启（旧 PID=%s → 新 PID=%s），"
+                               "自动重连并以重启时刻为界重算游标", sorted(prev), sorted(cur))
+                self._on_wechat_restart()
+            self._wx_last_pids = cur
+
+    def _on_wechat_restart(self) -> None:
+        """微信重启后的自愈：断开旧通道、强制重扫库表、按重启时刻重算游标。"""
+        self._restart_since = time.time()
+        self._db_reset_pending = True
+        with self._db_lock:
+            self._tables = {}
+            self._shard = ""
+            self._last_db_init = 0.0
+        # 让 Transport 下一次调用重新探测通道（微信重启后旧通道可能已失效）
+        try:
+            self._transport.active = ""
+        except Exception:  # noqa: BLE001
+            pass
+        if not self.db_poll:
+            # 未启用数据库轮询时靠回调，重启后仅重置登录态即可
+            self.logged_in = False
+        self._poll_wake.set()
+
+    def _prune_invalid_cursors(self) -> None:
+        """微信重启后：把有效游标下压到“重启前最后一条消息”。
+
+        重启会触发数据库修复/WAL 重放，local_id 可能回退。若沿用旧游标（可能超前）
+        会把重启后的新消息当历史吞掉。以 create_time < 重启时刻 的最大 local_id 为基线，
+        既跳过重启前历史（不刷屏），又保证重启后新消息都能被读到。
+        """
+        shard = self._shard
+        since = int(self._restart_since or 0)
+        if not shard or not since:
+            return
+        with self._db_lock:
+            tables = list(self._tables.keys())
+        adjusted = 0
+        for table in tables:
+            try:
+                rows = self._query(
+                    shard,
+                    f"SELECT COALESCE(MAX(local_id),0) AS m FROM {table} "
+                    f"WHERE create_time < {since}")
+                base = int((rows[0] or {}).get("m") or 0) if rows else 0
+            except HookError:
+                continue
+            with self._db_lock:
+                info = self._tables.get(table)
+                if not info:
+                    continue
+                old_cur = int(info.get("lastId") or 0)
+                new_cur = min(old_cur, base) if old_cur else base
+                if new_cur != old_cur:
+                    info["lastId"] = new_cur
+                    self._cursors[table] = new_cur
+                    adjusted += 1
+        if adjusted:
+            self._save_db_cache()
+            logger.info("微信重启游标校准完成：%d 个会话表游标已下压到重启前最后一条", adjusted)
+
     # ------------------------------ 数据库轮询（收消息）
     def _start_db_poller(self) -> None:
         if self._poller and self._poller.is_alive():
@@ -1004,18 +1150,25 @@ class HookBackend:
             except Exception as ex:  # noqa: BLE001
                 logger.debug("读取 %s Name2Id 失败: %s", shard, ex)
 
-            # connect() 阶段 contact.db 可能还没打开：库就绪后再补一次自身 wxid
-            if not self._self_wxid:
-                try:
-                    for row in self._query("contact.db", "PRAGMA database_list"):
-                        m = re.search(r"xwechat_files[\\/](wxid_[0-9a-z]+)_",
-                                      str(row.get("file") or ""), re.I)
-                        if m:
-                            self._self_wxid = m.group(1)
-                            logger.info("机器人自身 wxid=%s（来自数据库路径）", self._self_wxid)
-                            break
-                except Exception as ex:  # noqa: BLE001
-                    logger.debug("从数据库路径推导自身 wxid 失败: %s", ex)
+            # connect() 阶段 contact.db 可能还没打开：库就绪后以数据库真实路径校正自身 wxid。
+            # 这是最可靠的来源——路径里的 wxid 必然对应“当前登录微信”。
+            try:
+                real_self = ""
+                for row in self._query("contact.db", "PRAGMA database_list"):
+                    m = re.search(r"xwechat_files[\\/](wxid_[0-9a-zA-Z]+)_",
+                                  str(row.get("file") or ""), re.I)
+                    if m:
+                        real_self = m.group(1)
+                        break
+                if real_self and real_self != self._self_wxid:
+                    if self._self_wxid:
+                        logger.warning("自身 wxid 校正：%s → %s（以当前登录微信为准）",
+                                       self._self_wxid, real_self)
+                    else:
+                        logger.info("机器人自身 wxid=%s（来自数据库路径）", real_self)
+                    self._self_wxid = real_self
+            except Exception as ex:  # noqa: BLE001
+                logger.debug("从数据库路径推导自身 wxid 失败: %s", ex)
 
             # 图片数据根目录（含 msg\attach），用于本地 .dat 解密
             if not self.image_root:
@@ -1043,19 +1196,36 @@ class HookBackend:
                 cur = old.get(table, {}).get("lastId")
                 if cur is None:
                     cur = self._cursors.get(table)
+                # 取该表当前最大 local_id，用于校验游标有效性
+                try:
+                    mx = self._query(shard, f"SELECT COALESCE(MAX(local_id),0) AS m FROM {table}")
+                    max_id = int((mx[0] or {}).get("m") or 0) if mx else 0
+                except HookError:
+                    max_id = 0
                 if cur is None:
-                    try:
-                        mx = self._query(shard, f"SELECT COALESCE(MAX(local_id),0) AS m FROM {table}")
-                        cur = int((mx[0] or {}).get("m") or 0) if mx else 0
-                    except HookError:
-                        cur = 0
+                    cur = max_id
                     # 运行中新出现的会话表回补最近 5 条（含刚发的管理员指令）
                     if old and table not in old:
                         cur = max(0, cur - 5)
+                elif int(cur) > max_id:
+                    # 游标大于表中最大 local_id：说明库被重建/修复、local_id 回退过，
+                    # 旧游标已失效。若沿用会把之后所有新消息当历史吞掉。重置为仅回补最近 5 条，
+                    # 既能恢复最新消息，又不会把历史全部重新回复造成刷屏。
+                    logger.warning("会话表 %s 游标(%s)超前于实际最大 local_id(%s)，"
+                                   "疑似库重建/修复导致回退，已重置为回补最近消息", table[:24], cur, max_id)
+                    cur = max(0, max_id - 5)
                 self._tables[table] = {"roomId": room, "lastId": int(cur or 0)}
                 self._cursors[table] = int(cur or 0)
             self._last_db_init = time.time()
             self._save_db_cache()
+
+        # 微信重启后：以重启时刻为界重新校准游标（跳过重启前历史、确保重启后新消息可读）
+        if self._db_reset_pending:
+            self._db_reset_pending = False
+            try:
+                self._prune_invalid_cursors()
+            except Exception as ex:  # noqa: BLE001
+                logger.warning("重启后游标校准失败: %s", ex)
 
         logger.info("Hook 数据库轮询就绪：分片=%s 会话表=%d 未映射=%d 发送者=%d",
                     shard, len(self._tables), unknown, len(self._sender_map))
