@@ -16,12 +16,15 @@ public class WechatBotController : ControllerBase
 {
     private readonly IConfiguration _config;
     private readonly ILogger<WechatBotController> _logger;
+    private readonly Services.ShortLinkService _shortLinks;
     private static readonly object _writeLock = new();
 
-    public WechatBotController(IConfiguration config, ILogger<WechatBotController> logger)
+    public WechatBotController(IConfiguration config, ILogger<WechatBotController> logger,
+        Services.ShortLinkService shortLinks)
     {
         _config = config;
         _logger = logger;
+        _shortLinks = shortLinks;
     }
 
     /// <summary>获取微信机器人配置（appsettings.json 的 WechatBot 节）</summary>
@@ -128,6 +131,55 @@ public class WechatBotController : ControllerBase
             return StatusCode(500, new { error = "更新监听群失败：" + ex.Message });
         }
     }
+
+    /// <summary>
+    /// 机器人换取配件详情页短链：签名在服务端完成（LinkSecret 不再下发给机器人），
+    /// 返回形如 {LinkBaseUrl}/s/{code} 的短链接。
+    /// </summary>
+    [HttpPost("short-link")]
+    public IActionResult CreateShortLink([FromBody] ShortLinkRequest? request)
+    {
+        var vin = (request?.Vin ?? "").Trim().ToUpperInvariant();
+        if (vin.Length != 17)
+            return BadRequest(new { error = "vin 必须是 17 位车架号" });
+
+        var keyword = (request?.Keyword ?? "").Trim();
+        var hours = request?.Hours ?? 168;
+        if (hours < 1) hours = 168;
+        if (hours > 24 * 365) hours = 24 * 365; // 上限一年
+
+        var base_url = NormalizeBaseUrl(_config["WechatBot:Fitment:LinkBaseUrl"] ?? "");
+        if (string.IsNullOrWhiteSpace(base_url))
+            return StatusCode(500, new { error = "未配置配件详情页地址（WechatBot:Fitment:LinkBaseUrl）" });
+
+        try
+        {
+            var exp = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + hours * 3600L;
+            var code = _shortLinks.Create(vin, exp, keyword);
+            var url = $"{base_url}/s/{code}";
+            _logger.LogInformation("[WechatBot] 短链创建 VIN={Vin} KW={Kw} Code={Code}", vin, keyword, code);
+            return Ok(new { success = true, url, code });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "[WechatBot] 短链创建失败 VIN={Vin}", vin);
+            return StatusCode(500, new { error = "短链创建失败：" + ex.Message });
+        }
+    }
+
+    /// <summary>规范化详情页地址：补 http:// 与默认端口 5000（与机器人端 normalize_base_url 一致）。</summary>
+    private static string NormalizeBaseUrl(string url)
+    {
+        url = (url ?? "").Trim().TrimEnd('/');
+        if (url.Length == 0) return "";
+        if (!url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+            !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            url = "http://" + url;
+        var uri = new Uri(url);
+        var host = uri.Authority;
+        if (!host.Contains(':')) host += ":5000";
+        return $"{uri.Scheme}://{host}";
+    }
 }
 
 public class WatchGroupsRequest
@@ -135,4 +187,14 @@ public class WatchGroupsRequest
     /// <summary>add / remove</summary>
     public string? Action { get; set; }
     public string? Group { get; set; }
+}
+
+public class ShortLinkRequest
+{
+    /// <summary>17 位车架号</summary>
+    public string? Vin { get; set; }
+    /// <summary>品类筛选关键词（可空）</summary>
+    public string? Keyword { get; set; }
+    /// <summary>有效期小时数（默认 168）</summary>
+    public int Hours { get; set; } = 168;
 }

@@ -14,6 +14,7 @@
     "transport": "auto",
     "timeout_seconds": 10,
     "poll_seconds": 2,
+    "max_concurrent_handlers": 3,
     "self_wxid": "",
     "self_name": "",
     "hires_dir": "",

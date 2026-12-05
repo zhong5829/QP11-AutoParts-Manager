@@ -497,7 +497,60 @@ public partial class SettingsWindow : Window
 
             Serilog.Log.Information("已停止微信机器人 Dir={Dir} PidFile={PidFile} 进程已结束={Any}",
                 dir, pidFile, stoppedAny);
-            txtGroupHint.Text = "机器人已停止";
+
+            // 4) 优雅关闭微信（可选，勾选框控制）：向主窗口发 WM_CLOSE，等同手动点 X。
+            //    Hook 运行在微信进程内，强杀会让 SQLite WAL 无法收尾导致数据库损坏，
+            //    因此绝不 Kill：15 秒未退出则提示手动关闭。
+            if (chkCloseWechatOnStop.IsChecked == true)
+            {
+                txtGroupHint.Text = "正在关闭微信...";
+                var closed = false;
+                try
+                {
+                    var hasWindow = false;
+                    foreach (var p in Process.GetProcessesByName("Weixin"))
+                    {
+                        if (!p.HasExited && p.MainWindowHandle != IntPtr.Zero)
+                        {
+                            hasWindow = true;
+                            p.CloseMainWindow();
+                        }
+                        p.Dispose();
+                    }
+
+                    if (!hasWindow)
+                    {
+                        closed = true; // 微信本来就没在运行
+                    }
+                    else
+                    {
+                        var deadline = DateTime.UtcNow.AddMilliseconds(15000);
+                        while (DateTime.UtcNow < deadline)
+                        {
+                            await Task.Delay(500);
+                            var stillOpen = false;
+                            foreach (var p in Process.GetProcessesByName("Weixin"))
+                            {
+                                if (!p.HasExited && p.MainWindowHandle != IntPtr.Zero) stillOpen = true;
+                                p.Dispose();
+                            }
+                            if (!stillOpen) { closed = true; break; }
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Serilog.Log.Warning(ex, "停止机器人后优雅关闭微信失败");
+                }
+                Serilog.Log.Information("停止机器人后关闭微信：GracefulClosed={Closed}", closed);
+                txtGroupHint.Text = closed
+                    ? "机器人已停止，微信已关闭"
+                    : "机器人已停止；微信未能自动退出，请手动关闭（勿结束进程，避免数据库损坏）";
+            }
+            else
+            {
+                txtGroupHint.Text = "机器人已停止";
+            }
         }
         catch (Exception ex)
         {
@@ -944,6 +997,8 @@ public partial class SettingsWindow : Window
             var section = App.ServiceProvider.GetRequiredService<IConfiguration>().GetSection("WechatBot");
 
             chkWechatBotEnabled.IsChecked = bool.TryParse(section["Enabled"], out var enabled) && enabled;
+            // 停止时同时关闭微信：客户机旧配置缺键时默认开启（缺键 TryParse 为 false，需显式兜底）
+            chkCloseWechatOnStop.IsChecked = bool.TryParse(section["CloseWechatOnStop"], out var closeOn) ? closeOn : true;
 
             txtWeChatExe.Text = section["WeChatExePath"] ?? "";
             _hookDllPath = section["HookDllPath"] ?? "";
@@ -1001,6 +1056,7 @@ public partial class SettingsWindow : Window
             }
 
             section["Enabled"] = chkWechatBotEnabled.IsChecked == true;
+            section["CloseWechatOnStop"] = chkCloseWechatOnStop.IsChecked == true;
 
             if (section["Llm"] is not JsonObject llm)
             {

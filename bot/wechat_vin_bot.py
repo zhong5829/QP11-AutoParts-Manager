@@ -356,6 +356,25 @@ class Qp11Client:
             log.warning("更新监听群异常: %s", ex)
             return False
 
+    async def create_short_link(self, vin: str, keyword: str = "",
+                                hours: int = 168) -> str | None:
+        """换取配件详情页短链（B 点服务端签名 + 存短码）；失败返回 None 走长链接兜底。"""
+        try:
+            r = await self._client.post(
+                f"{self.base_url}/api/wechat-bot/short-link",
+                headers=self._headers,
+                json={"vin": vin, "keyword": keyword, "hours": hours},
+            )
+            if r.status_code != 200:
+                log.warning("获取短链 HTTP %s: %s", r.status_code, r.text[:200])
+                return None
+            data = r.json()
+            url = str(data.get("url") or "").strip()
+            return url or None
+        except Exception as ex:  # noqa: BLE001
+            log.warning("获取短链异常: %s", ex)
+            return None
+
     async def close(self) -> None:
         await self._client.aclose()
 
@@ -363,6 +382,8 @@ class Qp11Client:
 # ---------------------------------------------------------------- 机器人
 
 class VinBot:
+    _WORKER_IDLE_SECONDS = 600  # 会话 worker 空闲 10 分钟自动退出
+
     def __init__(self, cfg: dict[str, Any], dry_run: bool = False,
                  backend: Any | None = None):
         self.cfg = cfg
@@ -372,6 +393,18 @@ class VinBot:
 
         b = cfg["backend"]
         self.poll_seconds = float((cfg.get("hook") or {}).get("poll_seconds", 2))
+        # 全局并发上限：不同会话并行处理，但同时处理的任务数受限，
+        # 避免高频请求微信接口/大模型触发腾讯风控
+        self.max_concurrent = max(1, int(
+            (cfg.get("hook") or {}).get("max_concurrent_handlers", 3)))
+        self._handle_sem = asyncio.Semaphore(self.max_concurrent)
+        # Hook 发送是同步 HTTP，且并发写微信可能互相干扰：全局串行发送
+        self._send_lock = asyncio.Lock()
+        # 运行期配置刷新锁：并行 worker 同时触发时只发一次请求
+        self._cfg_lock = asyncio.Lock()
+        # 按会话分队列：每个会话一个 worker，会话内保序、会话间并行
+        self._queues: dict[str, asyncio.Queue] = {}
+        self._workers: dict[str, asyncio.Task] = {}
         self.groups = [s for s in b.get("watch_groups", []) if s]
         self.privates = [s for s in b.get("watch_private", []) if s]
         self.bot_name = str(b.get("bot_name") or "")
@@ -407,21 +440,25 @@ class VinBot:
         interval = float(self.cfg["qp11"].get("config_refresh_seconds", 300))
         if not force and time.time() - self._runtime_at < interval:
             return
-        # 无论成功与否都记录尝试时间，避免 QP11 未启动时每 3 秒重试刷屏
-        self._runtime_at = time.time()
-        self._reload_api_key()
-        data = await self.qp11.fetch_runtime_config()
-        if data is not None:
-            raw = [str(g) for g in (data.get("watchGroups") or []) if g]
-            normalized = [self._chat_id(g) for g in raw]
-            if normalized != raw:
-                # 存量是群名：自动换成 roomid 并写回 QP11，群改名后不再失效
-                log.info("监听列表转换为会话 id: %s -> %s", raw, normalized)
-                await self._persist_watch_groups(raw, normalized)
-            data["watchGroups"] = normalized
-            self._runtime = data
-            log.info("已同步 QP11 配置: enabled=%s watchGroups=%s",
-                     data.get("enabled"), data.get("watchGroups"))
+        # 并行 worker 可能同时触发刷新：加锁 + 复查，保证一轮只发一次请求
+        async with self._cfg_lock:
+            if not force and time.time() - self._runtime_at < interval:
+                return
+            # 无论成功与否都记录尝试时间，避免 QP11 未启动时每 3 秒重试刷屏
+            self._runtime_at = time.time()
+            self._reload_api_key()
+            data = await self.qp11.fetch_runtime_config()
+            if data is not None:
+                raw = [str(g) for g in (data.get("watchGroups") or []) if g]
+                normalized = [self._chat_id(g) for g in raw]
+                if normalized != raw:
+                    # 存量是群名：自动换成 roomid 并写回 QP11，群改名后不再失效
+                    log.info("监听列表转换为会话 id: %s -> %s", raw, normalized)
+                    await self._persist_watch_groups(raw, normalized)
+                data["watchGroups"] = normalized
+                self._runtime = data
+                log.info("已同步 QP11 配置: enabled=%s watchGroups=%s",
+                         data.get("enabled"), data.get("watchGroups"))
 
     @property
     def enabled(self) -> bool:
@@ -494,6 +531,27 @@ class VinBot:
         except Exception as ex:  # noqa: BLE001
             log.warning("保存管理员失败: %s", ex)
 
+    async def _send_text(self, chat: str, text: str,
+                         at_wxids: list[str] | None = None) -> bool:
+        """发送文本。Hook 的 send_text 是同步 HTTP（最长 10s 超时），
+        放线程池执行避免阻塞事件循环；全局加锁串行发送，避免并发写微信。"""
+        async with self._send_lock:
+            try:
+                if at_wxids and getattr(self.backend, "supports_at", False):
+                    return bool(await asyncio.to_thread(
+                        self.backend.send_text, chat, text, at_wxids=at_wxids))
+                return bool(await asyncio.to_thread(
+                    self.backend.send_text, chat, text))
+            except Exception as ex:  # noqa: BLE001
+                log.warning("[%s] 发送异常: %s", chat, ex)
+                return False
+
+    async def _get_messages(self, chat: str) -> list[Any]:
+        """读取会话消息。Hook 的 get_messages 内部可能做 DB/HTTP 操作，
+        放线程池执行避免阻塞事件循环。"""
+        return await asyncio.to_thread(
+            self.backend.get_messages, chat, include_media=True)
+
     async def _send(self, chat: str, text: str,
                     at_wxids: list[str] | None = None) -> None:
         # 已请求停止：不再发送
@@ -503,14 +561,7 @@ class VinBot:
         if self.dry_run:
             log.info("[dry-run] 回复 [%s]: %s", chat, text)
             return
-        try:
-            if at_wxids and getattr(self.backend, "supports_at", False):
-                ok = bool(self.backend.send_text(chat, text, at_wxids=at_wxids))
-            else:
-                ok = bool(self.backend.send_text(chat, text))
-        except Exception as ex:  # noqa: BLE001
-            ok = False
-            log.warning("[%s] 发送异常: %s", chat, ex)
+        ok = await self._send_text(chat, text, at_wxids)
         if not ok:
             log.warning("[%s] 回复发送失败", chat)
 
@@ -661,7 +712,9 @@ class VinBot:
                 try:
                     from PIL import Image
 
-                    img = Image.open(path).convert("RGB")
+                    # PIL 打开/解码大图可能耗时几十毫秒，放线程避免阻塞事件循环
+                    img = await asyncio.to_thread(
+                        lambda: Image.open(path).convert("RGB"))
                 except Exception as ex:  # noqa: BLE001
                     log.warning("[%s] 打开图片失败 %s: %s", chat, path, ex)
         if img is None:
@@ -671,8 +724,10 @@ class VinBot:
             return
 
         llm = (self._runtime.get("llm") or {})
+        # PNG 编码同样是 CPU 密集操作（大图），放线程避免阻塞事件循环
+        png_b64 = await asyncio.to_thread(image_to_png_b64, img)
         reply_text = await recognize_vin(
-            llm, image_to_png_b64(img), float(iv.get("timeout_seconds", 60))
+            llm, png_b64, float(iv.get("timeout_seconds", 60))
         )
         if not reply_text:
             log.info("[%s] 图片识别无结果，回复保底提示", chat)
@@ -693,7 +748,12 @@ class VinBot:
     async def _image_fallback(self, chat: str, sender: str, is_group: bool,
                               sender_wxid: str = "") -> None:
         """图片取不到或识别失败时的保底提示。"""
-        text = "图片未能识别，请重新发送清晰车架号图片或直接发文字 VIN"
+        await self._fallback(chat, sender, is_group, sender_wxid,
+                             "图片未能识别，请重新发送清晰车架号图片或直接发文字 VIN")
+
+    async def _fallback(self, chat: str, sender: str, is_group: bool,
+                        sender_wxid: str, text: str) -> None:
+        """保底提示：群聊场景 @ 消息发送者（蓝色提醒）。"""
         at_ids = None
         if is_group and self.mention_reply:
             if sender and sender != "self":
@@ -717,7 +777,9 @@ class VinBot:
         data = await self.qp11.decode_vin(vin)
         decode_cost = time.time() - t_decode
         if not data:
-            log.info("[%s] 解码失败，耗时 %.2fs", chat, decode_cost)
+            log.info("[%s] 解码失败，耗时 %.2fs，回复保底提示", chat, decode_cost)
+            await self._fallback(chat, sender, is_group, sender_wxid,
+                                 "车架号解析失败，请核实车架号是否正确或稍后重试")
             return
 
         values = {
@@ -752,19 +814,17 @@ class VinBot:
         at_ids = None
         if is_group and mention and sender_wxid and getattr(self.backend, "supports_at", False):
             at_ids = [sender_wxid]
-        try:
-            if at_ids:
-                sent = bool(self.backend.send_text(chat, reply, at_wxids=at_ids))
-            else:
-                sent = bool(self.backend.send_text(chat, reply))
-        except Exception as ex:  # noqa: BLE001
-            log.warning("[%s] 回复发送异常: %s", chat, ex)
+        # 解码成功即开始并行预取适配摘要与短链，与解析结果的发送同时进行，
+        # 省去"发完解析结果再等 B 点查询 1~1.5s"的串行耗时
+        prep_task = asyncio.create_task(self._prepare_fitment(vin, keyword))
+        sent = await self._send_text(chat, reply, at_ids)
         if sent:
             log.info("[%s] 已回复（VIN=%s）总耗时 %.2fs（解码 %.2fs）",
                      chat, vin, time.time() - started, decode_cost)
-            await self._send_fitment(chat, vin, keyword)
+            await self._send_fitment(chat, vin, keyword, prep=await prep_task)
         else:
             log.warning("[%s] 回复发送失败", chat)
+            prep_task.cancel()
 
     # ------------------------------ 配件卡片
     def _fitment_cfg(self) -> dict[str, Any]:
@@ -781,23 +841,45 @@ class VinBot:
         return hmac.new(secret.encode("utf-8"), f"{vin}|{exp}|{keyword}".encode("utf-8"),
                         hashlib.sha256).hexdigest()
 
-    async def _send_fitment(self, chat: str, vin: str, keyword: str = "") -> None:
+    async def _prepare_fitment(self, vin: str, keyword: str) -> dict[str, Any] | None:
+        """预取适配摘要与详情页链接；未启用/未配置时返回 None。
+
+        与解析结果的发送并行调用，把 B 点查询（1~1.5s）从串行链路里挪出去。"""
+        cfg = self._fitment_cfg()
+        if not cfg.get("enabled"):
+            return None
+        base = normalize_base_url(str(cfg.get("linkBaseUrl") or ""))
+        secret = str(cfg.get("linkSecret") or "").strip()
+        if not base or not secret:
+            log.info("未配置配件详情页地址/密钥，跳过完整清单链接")
+            return None
+        hours = int(cfg.get("linkHours") or 168)
+        # 适配摘要与短链并行请求（B 点 fitment 接口内部自会解码 VIN）
+        info, url = await asyncio.gather(
+            self.qp11.fetch_fitment(vin, keyword),
+            self.qp11.create_short_link(vin, keyword, max(hours, 1)),
+        )
+        if not url:
+            # 短链接口不可用：回退本地签名长链接（旧版 QP11 兼容）
+            exp = int(time.time()) + max(hours, 1) * 3600
+            sig = self._sign_link(secret, vin, exp, keyword)
+            url = f"{base}/vinfit?vin={vin}&exp={exp}&sig={sig}"
+            if keyword:
+                url += "&kw=" + quote(keyword, safe="")
+        return {"info": info, "url": url}
+
+    async def _send_fitment(self, chat: str, vin: str, keyword: str = "",
+                            prep: dict[str, Any] | None = None) -> None:
         """解析结果之后：发完整适配清单链接（B 点 QP11 托管）。"""
         started = time.time()
         if stop_requested():
             return
-        cfg = self._fitment_cfg()
-        if not cfg.get("enabled"):
-            return
-        base = normalize_base_url(str(cfg.get("linkBaseUrl") or ""))
-        secret = str(cfg.get("linkSecret") or "").strip()
-        if not base or not secret:
-            log.info("[%s] 未配置配件详情页地址/密钥，跳过完整清单链接", chat)
-            return
-
-        hours = int(cfg.get("linkHours") or 168)
-
-        info = await self.qp11.fetch_fitment(vin, keyword)
+        if prep is None:
+            prep = await self._prepare_fitment(vin, keyword)
+            if prep is None:
+                return
+        info = prep["info"]
+        url = prep["url"]
         items = list((info or {}).get("items") or [])
         total = int((info or {}).get("total") or len(items))
         # 文字上展示识别出的词族（前减 · 下摆臂 · 拉杆），而不是整句原文
@@ -807,12 +889,6 @@ class VinBot:
         if stop_requested():
             return
 
-        # 详情链接（B 点内网直接打开，关键词参与签名）
-        exp = int(time.time()) + max(hours, 1) * 3600
-        sig = self._sign_link(secret, vin, exp, keyword)
-        url = f"{base}/vinfit?vin={vin}&exp={exp}&sig={sig}"
-        if keyword:
-            url += "&kw=" + quote(keyword, safe="")
         if info is not None:
             suffix = f"（筛选：{display_kw}）" if display_kw else ""
             text = f"适配配件 {total} 项{suffix}，完整清单：{url}"
@@ -835,6 +911,81 @@ class VinBot:
         targets += [(p, False) for p in self.privates if not is_system_chat(p)]
         return targets
 
+    # ------------------------------ 按会话并行处理
+
+    def _enqueue(self, chat: str, msg: Any, is_group: bool,
+                 is_watched: bool = True, allow_image: bool = True) -> None:
+        """把消息投递到所属会话的队列。
+
+        每个会话一个 worker：同一会话内串行保序（同人连发 VIN+关键词不乱序），
+        不同会话之间并行；worker 首次投递时惰性创建。"""
+        q = self._queues.get(chat)
+        worker = self._workers.get(chat)
+        if q is None or worker is None or worker.done():
+            q = asyncio.Queue()
+            self._queues[chat] = q
+            self._workers[chat] = asyncio.create_task(self._chat_worker(chat, q))
+        q.put_nowait((msg, is_group, is_watched, allow_image))
+
+    async def _chat_worker(self, chat: str, q: asyncio.Queue) -> None:
+        """单会话 worker：串行消费本会话消息，全局信号量限制同时处理的任务数。
+
+        空闲 10 分钟自动退出释放资源。退出流程「摘除注册表 → 最后取件 → 重新登记」
+        全程无 await（同步块对事件循环原子），与 _enqueue 之间不存在丢消息竞态：
+        - _enqueue 若在摘除前执行：消息入旧队列，最后取件取到后重新登记继续消费（保序）
+        - _enqueue 若在摘除后执行：必然新建 worker，消息不会投进将死的队列"""
+        task = asyncio.current_task()
+        try:
+            while True:
+                try:
+                    item = await asyncio.wait_for(
+                        q.get(), timeout=self._WORKER_IDLE_SECONDS)
+                except asyncio.TimeoutError:
+                    if self._queues.get(chat) is q:
+                        del self._queues[chat]
+                    if task is not None and self._workers.get(chat) is task:
+                        del self._workers[chat]
+                    try:
+                        item = q.get_nowait()
+                    except asyncio.QueueEmpty:
+                        return
+                    # 恰好有新消息进来：重新登记自己，继续消费
+                    self._queues[chat] = q
+                    self._workers[chat] = task
+                if item is None:  # 停止哨兵
+                    return
+                msg, is_group, is_watched, allow_image = item
+                try:
+                    async with self._handle_sem:
+                        await self.handle(chat, msg, is_group,
+                                          is_watched=is_watched,
+                                          allow_image=allow_image)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as ex:  # noqa: BLE001
+                    log.error("[%s] 处理消息异常（已跳过）: %s", chat, ex)
+                if stop_requested():
+                    return
+        except asyncio.CancelledError:
+            raise
+        finally:
+            self._queues.pop(chat, None)
+            self._workers.pop(chat, None)
+
+    async def _shutdown_workers(self) -> None:
+        """停止所有会话 worker：先发哨兵优雅排空，超时后强制取消。"""
+        for q in list(self._queues.values()):
+            q.put_nowait(None)
+        workers = [t for t in self._workers.values() if not t.done()]
+        if workers:
+            _, busy = await asyncio.wait(workers, timeout=5)
+            for t in busy:
+                t.cancel()
+            if busy:
+                await asyncio.gather(*busy, return_exceptions=True)
+        self._queues.clear()
+        self._workers.clear()
+
     async def run(self) -> None:
         await self.refresh_runtime_config(force=True)
         if not self.qp11.bot_api_key:
@@ -846,69 +997,68 @@ class VinBot:
         if not self.bot_name and self.require_at:
             log.warning("未配置 backend.bot_name，群聊 @ 判定将跳过")
 
-        while True:
-            if stop_requested():
-                log.info("收到停止标记，机器人退出")
-                return
-            # 单轮整体兜底：Hook/网络/解码随时可能抛异常，任何一处漏网都会让
-            # run() 协程静默死亡（进程退出）
-            try:
-                await self.refresh_runtime_config()  # 定时同步桌面端的勾选
+        try:
+            while True:
+                if stop_requested():
+                    log.info("收到停止标记，机器人退出")
+                    return
+                # 单轮整体兜底：Hook/网络/解码随时可能抛异常，任何一处漏网都会让
+                # run() 协程静默死亡（进程退出）
+                try:
+                    await self.refresh_runtime_config()  # 定时同步桌面端的勾选
 
-                # 先轮询明确监听的群/私聊（业务主路径，延迟最低）
-                targets = self._current_targets()
-                for chat, is_group in targets:
-                    if stop_requested():
-                        return
-                    try:
-                        msgs = self.backend.get_messages(chat, include_media=True)
-                    except Exception as ex:  # noqa: BLE001
-                        log.warning("[%s] 读取消息失败: %s", chat, ex)
-                        continue
-
-                    if chat not in self._primed:
-                        # 首次读取：只登记，不回复历史消息
-                        self._primed.add(chat)
-                        if self.skip_history:
-                            for m in msgs:
-                                self._seen[self._msg_key(chat, m)] = (time.time(), None)
-                            log.info("[%s] 首次读取 %s 条，已跳过历史消息", chat, len(msgs))
-                            continue
-
-                    for m in msgs:
+                    # 先轮询明确监听的群/私聊（业务主路径，延迟最低）
+                    targets = self._current_targets()
+                    for chat, is_group in targets:
                         if stop_requested():
                             return
                         try:
-                            await self.handle(chat, m, is_group)
+                            msgs = await self._get_messages(chat)
                         except Exception as ex:  # noqa: BLE001
-                            log.error("[%s] 处理消息异常（已跳过）: %s", chat, ex)
-
-                # Hook：回调会推送所有会话，处理未在监听列表里的私聊/管理员指令
-                pending = getattr(self.backend, "pending_chats", None)
-                if callable(pending):
-                    for _cid, name, is_group in list(pending()):
-                        # 必须用 _cid（会话唯一 id）取消息：显示名可能重名或为脏数据
-                        # （如 "0000"），反查不回 id 会导致私聊消息永远取不出来
-                        try:
-                            extra = self.backend.get_messages(_cid, include_media=True)
-                        except Exception as ex:  # noqa: BLE001
-                            log.warning("[%s] 读取待处理会话失败: %s", name, ex)
+                            log.warning("[%s] 读取消息失败: %s", chat, ex)
                             continue
-                        # 回复目标同样用 _cid，确保消息能真正发回该会话
-                        target = _cid or name
-                        for m in extra:
+
+                        if chat not in self._primed:
+                            # 首次读取：只登记，不回复历史消息
+                            self._primed.add(chat)
+                            if self.skip_history:
+                                for m in msgs:
+                                    self._seen[self._msg_key(chat, m)] = (time.time(), None)
+                                log.info("[%s] 首次读取 %s 条，已跳过历史消息", chat, len(msgs))
+                                continue
+
+                        for m in msgs:
                             if stop_requested():
                                 return
-                            try:
-                                await self.handle(target, m, is_group,
-                                                  is_watched=not is_group,
-                                                  allow_image=not is_group)
-                            except Exception as ex:  # noqa: BLE001
-                                log.error("[%s] 处理待处理消息异常（已跳过）: %s", name, ex)
-            except Exception:  # noqa: BLE001
-                log.exception("主循环单轮处理异常（已跳过本轮，循环继续）")
+                            # 投递到会话队列，由 worker 并行处理，不阻塞轮询
+                            self._enqueue(chat, m, is_group)
 
-            await asyncio.sleep(self.poll_seconds)
+                    # Hook：回调会推送所有会话，处理未在监听列表里的私聊/管理员指令
+                    pending = getattr(self.backend, "pending_chats", None)
+                    if callable(pending):
+                        for _cid, name, is_group in list(pending()):
+                            # 必须用 _cid（会话唯一 id）取消息：显示名可能重名或为脏数据
+                            # （如 "0000"），反查不回 id 会导致私聊消息永远取不出来
+                            try:
+                                extra = await self._get_messages(_cid)
+                            except Exception as ex:  # noqa: BLE001
+                                log.warning("[%s] 读取待处理会话失败: %s", name, ex)
+                                continue
+                            # 回复目标同样用 _cid，确保消息能真正发回该会话
+                            target = _cid or name
+                            for m in extra:
+                                if stop_requested():
+                                    return
+                                self._enqueue(target, m, is_group,
+                                              is_watched=not is_group,
+                                              allow_image=not is_group)
+                except Exception:  # noqa: BLE001
+                    log.exception("主循环单轮处理异常（已跳过本轮，循环继续）")
+
+                await asyncio.sleep(self.poll_seconds)
+        finally:
+            # 无论正常退出还是被取消，都停掉全部 worker，避免孤儿任务继续发消息
+            await self._shutdown_workers()
 
     async def close(self) -> None:
         await self.qp11.close()

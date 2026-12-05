@@ -291,6 +291,9 @@ class HookBackend:
     name = "hook"
     supports_at = True  # 支持 atlist 真 @
 
+    # 判定为“库损坏”的表暂停扫描后，每隔多久复检一次是否恢复
+    _BROKEN_PROBE_SECONDS = 600
+
     def __init__(self, hook_config: dict[str, Any] | None = None,
                  cache_dir: str | None = None, bind_callback: bool = True,
                  **_: Any):
@@ -347,12 +350,24 @@ class HookBackend:
         self._poll_stop = threading.Event()
         self._poll_wake = threading.Event()  # Hook 写库通知：立即重扫/轮询
         self._db_lock = threading.Lock()
-        self._shard = ""
+        # 消息库分片集合：微信 4.x 按 message_N.db 分片，新会话表会落进新分片，
+        # 只盯单一分片会漏掉其他分片里的会话消息
+        self._shards: set[str] = set()
         self._tables: dict[str, dict[str, Any]] = {}
-        self._sender_map: dict[str, str] = {}
+        # 发送者映射按分片隔离：Name2Id 的 rowid 是分片内编号，跨分片会撞号
+        self._sender_maps: dict[str, dict[str, str]] = {}
+        # 写库通知触发的定向扫描目标 {(db, table)}：hook 是“通知式”推送（不抓值，
+        # 只告知哪张表写库），收到通知只查对应那一张表（~300ms），
+        # 不再唤醒 69 表全量扫描（全量一轮 20s+，是消息延迟的根源）
+        self._priority: set[tuple[str, str]] = set()
         self._by_hash: dict[str, str] = {}
         self._cursors: dict[str, int] = {}
         self._last_db_init = 0.0
+        # 最近一次见到的消息库分片列表：用于空闲期快查"库状态是否变化"
+        self._known_shards: list[str] = []
+        # 机器人启动定界：进程内首次成功建表索引前为 True。启动阶段各表游标
+        # 一律推到当前最大 local_id，跳过停机期间已入库的积压消息（不回补不回复）
+        self._startup_pending = True
 
         # ---- 微信进程存活监控：重启即自动重连并重算游标 ----
         self._wx_watch: threading.Thread | None = None
@@ -738,11 +753,19 @@ class HookBackend:
         if not isinstance(ev, dict):
             return
         if ev.get("t") == "msg":
-            # Hook 写库通知：{t:'msg', db, table, ts}。新表立即重扫，已知表立即轮询
+            # Hook 写库通知（通知式推送，不抓值）：{t:'msg', db, table, ts}。
+            # 已知表：登记定向扫描目标，轮询线程只查这一张表（秒级捡起）；
+            # 未知表（新群/新私聊建表）：触发多分片表发现（全量 init）。
             table = str(ev.get("table") or "")
+            db = str(ev.get("db") or "")
             try:
                 with self._db_lock:
-                    known = bool(table) and table in self._tables
+                    info = self._tables.get(table)
+                    if info is not None:
+                        self._priority.add((db or str(info.get("db") or ""), table))
+                        known = True
+                    else:
+                        known = False
             except Exception:  # noqa: BLE001
                 known = False
             if not known:
@@ -767,6 +790,14 @@ class HookBackend:
 
         msgid = str(ev.get("msgid") or "")
         ts = int(ev.get("timestamp") or 0)
+        # 微信重启前的消息一律不回复：以重启检测时刻为界，掉线期间积压、
+        # 以及重启后微信回同步的旧消息（create_time 早于重启时刻）全部丢弃。
+        # 游标下压只保证重启后新消息可读，这里负责把界前的消息滤掉。
+        since = int(self._restart_since or 0)
+        if since and ts and ts < since:
+            logger.debug("丢弃微信重启前消息（create_time=%s < 重启时刻=%s）：%s",
+                         ts, since, msgid)
+            return
         key = f"{msgid}:{ts}"
         if msgid:
             with self._lock:
@@ -897,23 +928,35 @@ class HookBackend:
         t.start()
 
     def _refresh_names(self) -> None:
-        """从 contact_fts.db 补群名/昵称；失败后 60 秒内不再重试。"""
+        """从 contact_fts.db 补群名/昵称；失败后 30 秒内不再重试。
+
+        微信刚启动时 contact_fts.db 往往尚未打开（懒加载），启动即刷会失败——
+        失败必须可见并快速重试，否则联系人一直缺失，@/显示名会退化为 wxid。"""
         if time.time() - self._name_refresh_failed_at < 60:
             return
+        rows: list[dict[str, Any]] = []
         try:
             rows = self._query(
                 "contact_fts.db",
                 "SELECT n.username AS id, c.c0 AS name "
                 "FROM name2id n JOIN contact_fts_v5_content c ON c.id = n.rowid",
             )
-            if not rows:
+        except Exception as ex:  # noqa: BLE001
+            logger.debug("contact_fts.db 昵称查询失败: %s", ex)
+        if not rows:
+            try:
                 rows = self._query(
                     "MicroMsg.db",
                     "SELECT UserName AS id, COALESCE(NULLIF(Remark,''), NickName) AS name FROM Contact",
                 )
-        except Exception as ex:  # noqa: BLE001
+            except Exception as ex:  # noqa: BLE001
+                logger.debug("MicroMsg.db 昵称查询失败: %s", ex)
+        if not rows:
+            logger.warning("联系人/群名查询无数据（contact_fts.db/MicroMsg.db 均不可用，"
+                           "微信可能尚未打开通讯录库），昵称暂用 wxid，30 秒后重试")
             self._name_refresh_failed_at = time.time()
-            logger.debug("读取联系人/群名失败（昵称暂用 wxid）: %s", ex)
+            # 失败后 30 秒重试（原节流 300 秒太慢，短会话内永远拿不到昵称）
+            self._last_name_refresh = time.time() - self.name_refresh_seconds + 30.0
             return
         changed = False
         for row in rows or []:
@@ -1016,7 +1059,8 @@ class HookBackend:
         self._db_reset_pending = True
         with self._db_lock:
             self._tables = {}
-            self._shard = ""
+            self._shards = set()
+            self._priority.clear()
             self._last_db_init = 0.0
         # 让 Transport 下一次调用重新探测通道（微信重启后旧通道可能已失效）
         try:
@@ -1033,16 +1077,21 @@ class HookBackend:
 
         重启会触发数据库修复/WAL 重放，local_id 可能回退。若沿用旧游标（可能超前）
         会把重启后的新消息当历史吞掉。以 create_time < 重启时刻 的最大 local_id 为基线，
-        既跳过重启前历史（不刷屏），又保证重启后新消息都能被读到。
-        """
-        shard = self._shard
+        保证重启后新消息都能被读到。界前的旧消息（掉线期间积压、重启后微信回同步的
+        create_time 早于重启时刻的消息）不在此处跳过——游标仅下压不上调，这些行仍会被
+        轮询读到，由 _on_callback 的重启时间界过滤统一丢弃，不回复。"""
         since = int(self._restart_since or 0)
-        if not shard or not since:
+        if not self._shards or not since:
             return
         with self._db_lock:
             tables = list(self._tables.keys())
         adjusted = 0
         for table in tables:
+            with self._db_lock:
+                info = self._tables.get(table)
+                shard = str(info.get("db") or "") if info else ""
+            if not shard:
+                continue
             try:
                 rows = self._query(
                     shard,
@@ -1077,12 +1126,29 @@ class HookBackend:
         fails = 0
         while not self._closed and not self._poll_stop.is_set():
             try:
-                if not self._tables or time.time() - self._last_db_init > 30:
+                with self._db_lock:
+                    priority = list(self._priority)
+                    self._priority.clear()
+                got = 0
+                if priority and self._tables:
+                    # 通知驱动的定向扫描：只查通知提到的表（~300ms），
+                    # 不做 69 表全量扫描（一轮 20s+，会把消息延迟拖到几十秒）
+                    got = self._poll_tables_once(only=priority)
+                if not self._tables:
                     self._init_db()
-                if self._tables:
+                elif time.time() - self._last_db_init > 30:
+                    # 全量重建很重（每个会话表一次 MAX(local_id) 查询，走 hook-queue
+                    # 文件通道约 60ms/次，几十个表要 20s+），且期间轮询线程被占用、
+                    # 新消息捡起被推迟。分片列表与会话表集合都没变就跳过重建，
+                    # 仅保留每 30 秒一次的轻量快查（新群/新私聊建表时仍会触发重建）。
+                    if self._db_state_unchanged():
+                        self._last_db_init = time.time()
+                    else:
+                        self._init_db()
+                if self._tables and not priority:
                     got = self._poll_tables_once()
-                    if got:
-                        logger.info("Hook 轮询收到 %d 条新消息", got)
+                if got:
+                    logger.info("Hook 轮询收到 %d 条新消息", got)
                 fails = 0
             except Exception as ex:  # noqa: BLE001
                 fails += 1
@@ -1094,8 +1160,33 @@ class HookBackend:
             self._poll_wake.wait(max(self.poll_seconds, 1.0))
             self._poll_wake.clear()
 
-    def _resolve_shard(self) -> str:
-        """解析消息库真实分片（message_0.db / message_1.db …）。"""
+    def _db_state_unchanged(self) -> bool:
+        """消息库状态快查：分片列表与所有分片的会话表集合均未变化返回 True。
+
+        发送者映射无需靠全量重建保持新鲜——_sender_name 对未命中的 rid 会
+        实时回查 Name2Id；新成员首次发言不会因为跳过重建而丢名字。"""
+        r = self._transport.call("/QueryDB/debug", {}, timeout=max(self.timeout, 10))
+        dbs = r.get("dbs") if isinstance(r, dict) else None
+        shard_names = sorted(
+            str(x.get("dbName") or "") for x in (dbs or [])
+            if isinstance(x, dict) and re.match(r"^message_\d+\.db$", str(x.get("dbName") or "")))
+        if shard_names != self._known_shards:
+            return False  # 分片增减（滚动/新库）：走全量重建重新解析分片
+        # 每个分片一次 sqlite_master 查询，汇总全部会话表名做对比
+        current: set[str] = set()
+        for shard in sorted(self._shards):
+            rows = self._query(
+                shard,
+                "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'Msg_%'")
+            current |= {str(row.get("name") or "") for row in rows or []}
+        current.discard("")
+        return current == set(self._tables)
+
+    def _resolve_shards(self) -> list[str]:
+        """解析消息库分片：返回所有含 Msg_ 表的 message_N.db。
+
+        微信 4.x 会滚动出新分片（message_1.db…），新会话表落进新分片，
+        因此必须跟踪全部分片，不能只挑第一个。"""
         try:
             r = self._transport.call("/QueryDB/debug", {}, timeout=max(self.timeout, 10))
             dbs = r.get("dbs") if isinstance(r, dict) else None
@@ -1103,28 +1194,26 @@ class HookBackend:
         except Exception:  # noqa: BLE001
             names = []
         shards = [n for n in names if re.match(r"^message_\d+\.db$", n)]
+        self._known_shards = sorted(shards)  # 供 _db_state_unchanged 快查对比
+        active = []
         for name in shards:
             try:
                 rows = self._query(
                     name,
                     "SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name LIKE 'Msg_%'")
                 if rows and int(rows[0].get("n") or 0) > 0:
-                    return name
+                    active.append(name)
             except HookError:
                 continue
-        return shards[0] if shards else ""
+        return active
 
     def _init_db(self) -> None:
-        shard = self._resolve_shard()
-        if not shard:
+        shards = self._resolve_shards()
+        if not shards:
             raise HookError("未发现 message_N.db 分片（等微信打开消息库）")
-        tabs = self._query(
-            shard, "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'Msg_%'")
-        if not tabs:
-            raise HookError(f"{shard} 中没有 Msg_ 表（消息库可能还没打开）")
 
         with self._db_lock:
-            self._shard = shard
+            self._shards = set(shards)
             self._load_db_cache()
 
             # hash → username（群/联系人），用于把 Msg_<md5> 还原成 roomId
@@ -1139,16 +1228,17 @@ class HookBackend:
                 except Exception as ex:  # noqa: BLE001
                     logger.debug("读取会话映射 %s 失败: %s", db, ex)
 
-            # 发送者映射：message 库 Name2Id 是权威表
-            try:
-                rows = self._query(shard, "SELECT rowid AS rid, user_name FROM Name2Id")
-                if rows:
-                    self._sender_map = {
-                        str(r.get("rid")): str(r.get("user_name") or "")
-                        for r in rows if r.get("user_name")
-                    }
-            except Exception as ex:  # noqa: BLE001
-                logger.debug("读取 %s Name2Id 失败: %s", shard, ex)
+            # 发送者映射按分片加载：Name2Id 的 rowid 是分片内编号，跨分片会撞号
+            for shard in shards:
+                try:
+                    rows = self._query(shard, "SELECT rowid AS rid, user_name FROM Name2Id")
+                    if rows:
+                        self._sender_maps[shard] = {
+                            str(r.get("rid")): str(r.get("user_name") or "")
+                            for r in rows if r.get("user_name")
+                        }
+                except Exception as ex:  # noqa: BLE001
+                    logger.debug("读取 %s Name2Id 失败: %s", shard, ex)
 
             # connect() 阶段 contact.db 可能还没打开：库就绪后以数据库真实路径校正自身 wxid。
             # 这是最可靠的来源——路径里的 wxid 必然对应“当前登录微信”。
@@ -1185,37 +1275,145 @@ class HookBackend:
 
             old = {k: dict(v) for k, v in self._tables.items()}
             self._tables = {}
+            # 机器人启动定界（非微信重启场景）：各表游标直接推到当前最大
+            # local_id，跳过停机期间已入库的积压消息，不回补不回复
+            startup_skip = self._startup_pending and not self._db_reset_pending
+            # 启动阶段库回退重置不回补旧消息；运行中回退回补最近 5 条（原语义）
+            backfill = 0 if startup_skip else 5
             unknown = 0
-            for item in tabs:
-                table = str(item.get("name") or "")
-                if not table:
-                    continue
-                room = self._by_hash.get(table.replace("Msg_", "", 1), "")
-                if not room:
-                    unknown += 1
-                cur = old.get(table, {}).get("lastId")
-                if cur is None:
-                    cur = self._cursors.get(table)
-                # 取该表当前最大 local_id，用于校验游标有效性
+            for shard in shards:
                 try:
-                    mx = self._query(shard, f"SELECT COALESCE(MAX(local_id),0) AS m FROM {table}")
-                    max_id = int((mx[0] or {}).get("m") or 0) if mx else 0
+                    tabs = self._query(
+                        shard,
+                        "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'Msg_%'")
                 except HookError:
-                    max_id = 0
-                if cur is None:
-                    cur = max_id
-                    # 运行中新出现的会话表回补最近 5 条（含刚发的管理员指令）
-                    if old and table not in old:
-                        cur = max(0, cur - 5)
-                elif int(cur) > max_id:
-                    # 游标大于表中最大 local_id：说明库被重建/修复、local_id 回退过，
-                    # 旧游标已失效。若沿用会把之后所有新消息当历史吞掉。重置为仅回补最近 5 条，
-                    # 既能恢复最新消息，又不会把历史全部重新回复造成刷屏。
-                    logger.warning("会话表 %s 游标(%s)超前于实际最大 local_id(%s)，"
-                                   "疑似库重建/修复导致回退，已重置为回补最近消息", table[:24], cur, max_id)
-                    cur = max(0, max_id - 5)
-                self._tables[table] = {"roomId": room, "lastId": int(cur or 0)}
-                self._cursors[table] = int(cur or 0)
+                    continue
+                for item in tabs:
+                    table = str(item.get("name") or "")
+                    if not table:
+                        continue
+                    room = self._by_hash.get(table.replace("Msg_", "", 1), "")
+                    if not room:
+                        unknown += 1
+                    prev_info = old.get(table, {})
+                    cur = prev_info.get("lastId")
+                    if cur is None:
+                        cur = self._cursors.get(table)
+                    broken = bool(prev_info.get("broken"))
+                    broken_at = float(prev_info.get("broken_at") or 0.0)
+                    pending = bool(prev_info.get("pending_boundary"))
+                    # 取该表当前最大 local_id，用于校验游标有效性。
+                    # 查询失败≠游标超前：hook 间歇性句柄丢失（1-2 分钟自愈）时
+                    # 不能把失败当成库回退，否则会误重置游标、反复回补旧消息。
+                    max_id = -1
+                    max_fail = int(prev_info.get("max_fail") or 0)
+                    try:
+                        mx = self._query(shard, f"SELECT COALESCE(MAX(local_id),0) AS m FROM {table}")
+                        max_id = int((mx[0] or {}).get("m") or 0) if mx else 0
+                        max_fail = 0
+                    except HookError:
+                        max_fail += 1
+                        if max_fail >= 5:
+                            logger.warning("会话表 %s 已连续 %d 次 MAX(local_id) 查询失败，"
+                                           "hook 数据通道可能异常（通常 1-2 分钟内自愈）",
+                                           table[:24], max_fail)
+                        else:
+                            logger.debug("会话表 %s 的 MAX(local_id) 查询失败，本轮跳过游标校验",
+                                         table[:24])
+                    if broken and max_id > 0:
+                        logger.info("会话表 %s 消息库复检恢复正常（MAX(local_id)=%s），恢复扫描",
+                                    table[:24], max_id)
+                        broken = False
+                        broken_at = 0.0
+                    if cur is None:
+                        if max_id < 0 and startup_skip:
+                            # 启动阶段 MAX 查询失败且无游标缓存：无法定界，
+                            # 登记为待定界（轮询跳过），避免以 cur=0 回放全部积压
+                            cur = 0
+                            pending = True
+                        else:
+                            cur = max(0, max_id)
+                            # 运行中新出现的会话表回补最近 5 条（含刚发的管理员指令）
+                            if old and table not in old:
+                                cur = max(0, cur - 5)
+                    elif pending or (startup_skip and max_id >= 0 and int(cur) <= max_id):
+                        # 待定界表拿到有效 max，或启动阶段首次定界：
+                        # 游标推到当前最大 local_id，停机期间/启动前积压一律跳过。
+                        # cur > max（库修复回退/损坏）不在此拦截，交给回退/损坏分支
+                        if int(cur) != max_id:
+                            logger.info("会话表 %s 启动跳过停机期间积压的 %d 条消息",
+                                        table[:24], max_id - int(cur))
+                        cur = max_id
+                        pending = False
+                    elif max_id >= 0 and int(cur) > max_id:
+                        # 游标大于表中最大 local_id。两种可能：
+                        # 1) 库被重建/修复、local_id 回退（表被清空或变小）→ 重置游标回补
+                        #    最近消息，既恢复最新消息又不刷屏；
+                        # 2) 微信消息库损坏：索引/WAL 不一致导致 MAX 查不出（返回 0）但行还在。
+                        #    此时重置游标会陷入「重置→重读 30 条→游标推回→再重置」死循环
+                        #    （仅靠 msgid 去重兜底），必须判为库损坏：告警 + 暂停该表扫描，
+                        #    等修复后 local_id 回退或恢复时自然接管。
+                        if max_id == 0:
+                            now = time.time()
+                            if broken and now - broken_at < self._BROKEN_PROBE_SECONDS:
+                                cnt = -1  # 复检期内不重复探测，维持损坏标记
+                            else:
+                                broken_at = now
+                                try:
+                                    c_rows = self._query(shard, f"SELECT COUNT(1) AS c FROM {table}")
+                                    cnt = int((c_rows[0] or {}).get("c") or 0) if c_rows else 0
+                                except HookError:
+                                    cnt = -1
+                            if cnt > 0:
+                                if not broken:
+                                    logger.error(
+                                        "会话表 %s 检测到微信消息库异常：MAX(local_id)=0 但表内仍有 %d 行，"
+                                        "疑似微信数据库损坏（微信将收不到新消息）。请在微信内完成修复："
+                                        "停止机器人→完全退出微信→备份数据目录→微信自带修复工具→再依次重启；"
+                                        "已暂停该表扫描，每 %d 分钟自动复检",
+                                        table[:24], cnt, self._BROKEN_PROBE_SECONDS // 60)
+                                broken = True
+                                # 游标保持不动：修复后若 local_id 回退/恢复，由回退分支正常接管
+                            elif cnt == 0:
+                                # 表确实已空：真实的库重建/修复回退，重置游标回补最近消息
+                                if broken:
+                                    logger.warning("会话表 %s 复检：MAX=0 且表已空，"
+                                                   "按库重建/修复回退处理", table[:24])
+                                broken = False
+                                broken_at = 0.0
+                                logger.warning("会话表 %s 游标(%s)超前于实际最大 local_id(%s)，"
+                                               "疑似库重建/修复导致回退，已重置为回补最近消息",
+                                               table[:24], cur, max_id)
+                                cur = max(0, max_id - backfill)
+                            elif not broken:
+                                # COUNT 查询失败且此前无损坏标记：按旧回退逻辑处理，保持原行为
+                                logger.warning("会话表 %s 游标(%s)超前于实际最大 local_id(%s)，"
+                                               "疑似库重建/修复导致回退，已重置为回补最近消息",
+                                               table[:24], cur, max_id)
+                                cur = max(0, max_id - backfill)
+                            # else：复检期内探测被跳过或 COUNT 查询失败且已标记损坏——
+                            # 维持损坏标记与游标不动，等待下个复检周期
+                        else:
+                            logger.warning("会话表 %s 游标(%s)超前于实际最大 local_id(%s)，"
+                                           "疑似库重建/修复导致回退，已重置为回补最近消息",
+                                           table[:24], cur, max_id)
+                            cur = max(0, max_id - backfill)
+                    if startup_skip and max_id < 0:
+                        # 启动阶段 MAX 查询失败：无法定界（以旧游标轮询会回放积压），
+                        # 登记为待定界（轮询跳过），留待拿到有效 max 后定界
+                        pending = True
+                    info_new: dict[str, Any] = {"roomId": room, "lastId": int(cur or 0), "db": shard}
+                    if broken:
+                        info_new["broken"] = True
+                        info_new["broken_at"] = broken_at
+                    if pending:
+                        info_new["pending_boundary"] = True
+                    if max_fail:
+                        info_new["max_fail"] = max_fail
+                    self._tables[table] = info_new
+                    self._cursors[table] = int(cur or 0)
+            # 启动定界完成：此后回到常规续跑语义（运行期间游标不再上调）
+            self._startup_pending = False
             self._last_db_init = time.time()
             self._save_db_cache()
 
@@ -1228,18 +1426,34 @@ class HookBackend:
                 logger.warning("重启后游标校准失败: %s", ex)
 
         logger.info("Hook 数据库轮询就绪：分片=%s 会话表=%d 未映射=%d 发送者=%d",
-                    shard, len(self._tables), unknown, len(self._sender_map))
+                    shards, len(self._tables), unknown,
+                    sum(len(m) for m in self._sender_maps.values()))
         if not self._by_hash:
             logger.warning("会话映射为空：群消息可能被误判为私聊（contact/session 库不可用）")
 
-    def _poll_tables_once(self) -> int:
-        shard = self._shard
-        if not shard:
-            return 0
+    def _poll_tables_once(self, only: list[tuple[str, str]] | None = None) -> int:
+        """扫描会话表捞新消息。
+
+        only：定向扫描目标 [(db, table)]（写库通知触发），只查这几张表；
+        None：全量扫描所有会话表（兜底路径，几十张表要走 20s+）。"""
         with self._db_lock:
-            tables = [(t, info) for t, info in self._tables.items()]
+            if only:
+                tables = [(tbl, self._tables[tbl]) for _db, tbl in only if tbl in self._tables]
+            else:
+                tables = list(self._tables.items())
         got = 0
         for table, info in tables:
+            if info.get("broken") or info.get("pending_boundary"):
+                # broken：微信消息库疑似损坏，暂停扫描（重读只会空转），
+                #   由 _init_db 按 _BROKEN_PROBE_SECONDS 周期复检，恢复后自动续扫；
+                # pending_boundary：启动阶段未能定界（MAX 查询失败），扫描会回放
+                #   积压历史，由 _init_db 定界后自动续扫
+                continue
+            shard = str(info.get("db") or "")
+            if not shard:
+                shard = sorted(self._shards)[0] if self._shards else ""
+            if not shard:
+                continue
             cur = int(info.get("lastId") or 0)
             rows = self._query(
                 shard,
@@ -1250,7 +1464,7 @@ class HookBackend:
                 continue
             for row in rows:
                 try:
-                    self._ingest_db_row(table, str(info.get("roomId") or ""), row)
+                    self._ingest_db_row(table, str(info.get("roomId") or ""), row, shard)
                     got += 1
                 except Exception as ex:  # noqa: BLE001
                     logger.warning("处理数据库消息失败（%s）：%s", table, ex)
@@ -1262,36 +1476,41 @@ class HookBackend:
             self._save_db_cache()
         return got
 
-    def _sender_name(self, rid: Any) -> str:
-        """real_sender_id → wxid/昵称。
+    def _sender_name(self, rid: Any, shard: str = "") -> str:
+        """real_sender_id → wxid/昵称（rowid 语义限定在所属分片内）。
 
-        Name2Id 会随“新成员第一次发言”增长，而启动时加载的 _sender_map 是快照；
+        Name2Id 会随“新成员第一次发言”增长，而启动时加载的映射是快照；
         快照缺人时会导致该消息 sender 为空、整条被丢弃（表现为新人的图片/文字没反应）。
-        所以未命中时刷新一次 Name2Id。
+        所以未命中时刷新一次该分片的 Name2Id。
         """
         key = str(rid or "")
         if not key:
             return ""
-        name = self._sender_map.get(key)
+        shard = shard or (sorted(self._shards)[0] if self._shards else "")
+        if not shard:
+            return ""
+        smap = self._sender_maps.setdefault(shard, {})
+        name = smap.get(key)
         if name:
             return name
         try:
-            rows = self._query(self._shard, "SELECT rowid AS rid, user_name FROM Name2Id")
+            rows = self._query(shard, "SELECT rowid AS rid, user_name FROM Name2Id")
             fresh = {str(r.get("rid")): str(r.get("user_name") or "")
                      for r in rows if r.get("user_name")}
             if fresh:
-                self._sender_map.update(fresh)
+                smap.update(fresh)
         except Exception as ex:  # noqa: BLE001
             logger.debug("刷新 Name2Id 失败: %s", ex)
-        return self._sender_map.get(key, "")
+        return smap.get(key, "")
 
-    def _ingest_db_row(self, table: str, room_id: str, row: dict[str, Any]) -> None:
+    def _ingest_db_row(self, table: str, room_id: str, row: dict[str, Any],
+                       shard: str = "") -> None:
         mtype = int(row.get("local_type") or 0)
         if mtype not in _REAL_TYPES:
             return
         content = _decode_content(row.get("message_content"))
         xml = _decode_content(row.get("source"))
-        sender = self._sender_name(row.get("real_sender_id"))
+        sender = self._sender_name(row.get("real_sender_id"), shard)
         is_group = room_id.endswith(_GROUP_SUFFIX)
         if is_group:
             m = re.match(r"^(wxid_[A-Za-z0-9_\-]+|[0-9]+@chatroom|gh_[A-Za-z0-9_\-]+):\s*\r?\n?",
@@ -1317,7 +1536,13 @@ class HookBackend:
         try:
             data = json.loads(self._table_map_path.read_text(encoding="utf-8"))
             self._by_hash.update({str(k): str(v) for k, v in (data.get("hashes") or {}).items()})
-            self._sender_map.update({str(k): str(v) for k, v in (data.get("senders") or {}).items()})
+            # senders 新格式按分片组织 {db: {rid: name}}；旧版扁平格式直接弃用重建
+            senders = data.get("senders") or {}
+            if isinstance(senders, dict) and senders and all(
+                    isinstance(v, dict) for v in senders.values()):
+                for shard, mapping in senders.items():
+                    self._sender_maps.setdefault(str(shard), {}).update(
+                        {str(k): str(v) for k, v in mapping.items()})
         except Exception:  # noqa: BLE001
             pass
         try:
@@ -1330,7 +1555,7 @@ class HookBackend:
         try:
             self._table_map_path.write_text(json.dumps({
                 "hashes": self._by_hash,
-                "senders": self._sender_map,
+                "senders": self._sender_maps,
             }, ensure_ascii=False), encoding="utf-8")
             self._cursors_path.write_text(
                 json.dumps(self._cursors, ensure_ascii=False), encoding="utf-8")

@@ -94,6 +94,10 @@
                                            FontSize="11" Foreground="Gray"/>
                             </StackPanel>
 
+                            <CheckBox x:Name="chkCloseWechatOnStop" Content="停止机器人时同时关闭微信"
+                                      ToolTip="优雅退出（等同手动点 X），不强杀微信进程，避免数据库损坏"
+                                      Margin="0,0,0,6"/>
+
                             <Grid Margin="0,2,0,6">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="90"/>

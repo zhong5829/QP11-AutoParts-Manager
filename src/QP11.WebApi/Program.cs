@@ -102,6 +102,9 @@ public class Program
         builder.Services.AddMemoryCache();
         builder.Services.AddSingleton<IVinLocalMatchService, QP11.Services.VinLocalMatchService>();
 
+        // 配件详情页短链（机器人换短码，/s/{code} 打开详情页）
+        builder.Services.AddSingleton<QP11.WebApi.Services.ShortLinkService>();
+
         // VIN 查询服务（供微信机器人 /api/vin/decode 复用桌面端品秀/318car 数据源）
         builder.Services.AddSingleton<IVinQueryService>(sp =>
         {

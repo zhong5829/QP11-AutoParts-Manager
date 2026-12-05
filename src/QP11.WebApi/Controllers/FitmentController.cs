@@ -21,19 +21,22 @@ public class FitmentController : ControllerBase
     private readonly IMemoryCache _cache;
     private readonly IConfiguration _config;
     private readonly ILogger<FitmentController> _logger;
+    private readonly Services.ShortLinkService _shortLinks;
 
     public FitmentController(
         IVinQueryService vin,
         IVinLocalMatchService localMatch,
         IMemoryCache cache,
         IConfiguration config,
-        ILogger<FitmentController> logger)
+        ILogger<FitmentController> logger,
+        Services.ShortLinkService shortLinks)
     {
         _vin = vin;
         _localMatch = localMatch;
         _cache = cache;
         _config = config;
         _logger = logger;
+        _shortLinks = shortLinks;
     }
 
     /// <summary>配件适配详情页：/vinfit?vin=xxx&amp;exp=unix秒&amp;sig=hmac</summary>
@@ -66,6 +69,27 @@ public class FitmentController : ControllerBase
                 Encoding.ASCII.GetBytes(expect), Encoding.ASCII.GetBytes(actual)))
             return Html(ErrorPage("链接无效", "签名校验失败，请让业务员重新发送。"));
 
+        return await RenderFitment(vin, keyword, ct);
+    }
+
+    /// <summary>短链详情页：/s/{code}，短码即访问凭证（ShortLinkService 随机生成，不可枚举）。</summary>
+    [HttpGet("/s/{code}")]
+    public async Task<IActionResult> ShortLink(string code, CancellationToken ct)
+    {
+        code = (code ?? "").Trim();
+        if (code.Length == 0 || code.Length > 32)
+            return Html(ErrorPage("链接无效", "短链格式不正确，请联系业务员重新发送。"));
+
+        var rec = _shortLinks.Resolve(code);
+        if (rec == null)
+            return Html(ErrorPage("链接无效或已过期", "请联系业务员重新发送车架号。"));
+
+        return await RenderFitment(rec.Vin, rec.Keyword, ct);
+    }
+
+    /// <summary>查询并渲染适配详情页（长链接与短链共用；5 分钟页面缓存）。</summary>
+    private async Task<IActionResult> RenderFitment(string vin, string keyword, CancellationToken ct)
+    {
         try
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);

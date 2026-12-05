@@ -24,6 +24,18 @@ def image_to_png_b64(img: Any) -> str:
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
+# 模块级复用的 HTTP 客户端：避免每次识别重建连接池/TLS 握手。
+# 超时按请求单独传参，因此客户端本身不限时。
+_client: httpx.AsyncClient | None = None
+
+
+def _get_client() -> httpx.AsyncClient:
+    global _client
+    if _client is None or _client.is_closed:
+        _client = httpx.AsyncClient(timeout=None)
+    return _client
+
+
 async def recognize_vin(llm: dict[str, Any], img_b64: str,
                         timeout: float = 60.0) -> str | None:
     """调用 OpenAI 兼容多模态接口，返回模型输出的文本（可能为 NONE）。"""
@@ -49,8 +61,8 @@ async def recognize_vin(llm: dict[str, Any], img_b64: str,
     }
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            r = await client.post(url, json=payload, headers=headers)
+        client = _get_client()
+        r = await client.post(url, json=payload, headers=headers, timeout=timeout)
         if r.status_code != 200:
             log.warning("图片识别接口 HTTP %s: %s", r.status_code, r.text[:200])
             return None
