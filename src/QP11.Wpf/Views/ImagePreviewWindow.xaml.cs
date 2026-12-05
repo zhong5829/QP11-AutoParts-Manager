@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -546,61 +547,192 @@ public partial class ImagePreviewWindow : Window
         }
     }
 
+    /// <summary>
+    /// 剪贴板是系统共享资源，其他软件（剪贴板监听/管理类工具）可能频繁占用。
+    /// 实测（MacDock 运行时）：WPF/OLE 的 Clipboard.SetDataObject 会 100% 失败
+    /// （CLIPBRD_E_CANT_OPEN，OLE 写入流程被剪贴板监听链干扰），但裸 Win32 API
+    /// 写入不受影响——因此这里绕过 OLE，直接用 user32 写剪贴板，失败时随机退避重试。
+    /// </summary>
+    private bool TryWriteClipboardRaw(SD.Bitmap? image, string[] files, int timeoutMs = 5000)
+    {
+        byte[]? dib = image != null ? BitmapToDib(image) : null;
+        byte[]? png = null;
+        if (image != null)
+        {
+            using var ms = new System.IO.MemoryStream();
+            image.Save(ms, SD.Imaging.ImageFormat.Png);
+            png = ms.ToArray();
+        }
+        byte[]? drop = files.Length > 0 ? BuildFileDropBytes(files) : null;
+
+        var rnd = new Random();
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < timeoutMs)
+        {
+            bool opened = false;
+            try
+            {
+                if (!OpenClipboard(IntPtr.Zero))
+                {
+                    System.Threading.Thread.Sleep(rnd.Next(80, 200));
+                    continue;
+                }
+                opened = true;
+                if (!EmptyClipboard())
+                    throw new InvalidOperationException("EmptyClipboard 失败");
+                if (drop != null && SetClipboardData(CF_HDROP, AllocGlobal(drop)) == IntPtr.Zero)
+                    throw new InvalidOperationException("写入 CF_HDROP 失败");
+                if (png != null && SetClipboardData(_cfPng, AllocGlobal(png)) == IntPtr.Zero)
+                    throw new InvalidOperationException("写入 PNG 失败");
+                if (dib != null && SetClipboardData(CF_DIB, AllocGlobal(dib)) == IntPtr.Zero)
+                    throw new InvalidOperationException("写入 CF_DIB 失败");
+                return true;
+            }
+            catch
+            {
+                // 随机退避：避免与监听类软件的打开/关闭节拍同步导致一直抢不到
+                System.Threading.Thread.Sleep(rnd.Next(80, 200));
+            }
+            finally
+            {
+                if (opened) CloseClipboard();
+            }
+        }
+        return false;
+    }
+
+    private static uint _cfPng = RegisterClipboardFormat("PNG");
+
+    private const uint CF_DIB = 8;
+    private const uint CF_HDROP = 15;
+    private const uint GMEM_MOVEABLE = 0x0002;
+    private const uint GMEM_ZEROINIT = 0x0040;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool OpenClipboard(IntPtr hWndNewOwner);
+    [DllImport("user32.dll")]
+    private static extern bool CloseClipboard();
+    [DllImport("user32.dll")]
+    private static extern bool EmptyClipboard();
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint RegisterClipboardFormat(string lpszFormat);
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetClipboardData(uint uFormat, IntPtr hMem);
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GlobalAlloc(uint uFlags, UIntPtr dwBytes);
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GlobalLock(IntPtr hMem);
+    [DllImport("kernel32.dll")]
+    private static extern bool GlobalUnlock(IntPtr hMem);
+
+    /// <summary>分配可移动全局内存并拷入数据（剪贴板接管内存所有权，成功后无需释放）。</summary>
+    private static IntPtr AllocGlobal(byte[] data)
+    {
+        var h = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, (UIntPtr)data.Length);
+        if (h == IntPtr.Zero)
+            throw new OutOfMemoryException("GlobalAlloc 失败");
+        var p = GlobalLock(h);
+        try
+        {
+            Marshal.Copy(data, 0, p, data.Length);
+        }
+        finally
+        {
+            GlobalUnlock(h);
+        }
+        return h;
+    }
+
+    /// <summary>构造 CF_HDROP 的 DROPFILES 结构 + 双空结尾的宽字符路径列表。</summary>
+    private static byte[] BuildFileDropBytes(string[] files)
+    {
+        // DROPFILES: pFiles(4) + pt(8) + fNC(4) + fWide(4) = 20 字节
+        var paths = string.Join("\0", files) + "\0\0";
+        var pathBytes = System.Text.Encoding.Unicode.GetBytes(paths);
+        var buf = new byte[20 + pathBytes.Length];
+        BitConverter.GetBytes(20).CopyTo(buf, 0);        // pFiles 偏移
+        BitConverter.GetBytes(1).CopyTo(buf, 16);        // fWide = 宽字符
+        pathBytes.CopyTo(buf, 20);
+        return buf;
+    }
+
+    /// <summary>Bitmap → CF_DIB（BITMAPINFOHEADER + 32bpp 自底向上像素）。</summary>
+    private static byte[] BitmapToDib(SD.Bitmap bmp)
+    {
+        var rect = new SD.Rectangle(0, 0, bmp.Width, bmp.Height);
+        var data = bmp.LockBits(rect, SD.Imaging.ImageLockMode.ReadOnly, SD.Imaging.PixelFormat.Format32bppArgb);
+        try
+        {
+            int stride = data.Stride;
+            var dib = new byte[40 + stride * bmp.Height];
+            BitConverter.GetBytes(40).CopyTo(dib, 0);                      // biSize
+            BitConverter.GetBytes(bmp.Width).CopyTo(dib, 4);               // biWidth
+            BitConverter.GetBytes(bmp.Height).CopyTo(dib, 8);              // biHeight（正值=自底向上）
+            BitConverter.GetBytes((short)1).CopyTo(dib, 12);               // biPlanes
+            BitConverter.GetBytes((short)32).CopyTo(dib, 14);              // biBitCount
+            var row = new byte[stride];
+            for (int y = 0; y < bmp.Height; y++)
+            {
+                Marshal.Copy(data.Scan0 + y * stride, row, 0, stride);
+                row.CopyTo(dib, 40 + (bmp.Height - 1 - y) * stride);       // 底部行在前
+            }
+            return dib;
+        }
+        finally
+        {
+            bmp.UnlockBits(data);
+        }
+    }
+
     private void CopyAllImagesToClipboard()
     {
         if (_tempFiles.Count == 0) return;
 
-        for (int retry = 0; retry < 10; retry++)
+        SD.Bitmap? combined = null;
+        try
         {
+            var images = new List<SD.Bitmap>();
             try
             {
-                Clipboard.Clear();
-                var dataObj = new DataObject();
-
-                dataObj.SetData(DataFormats.FileDrop, _tempFiles.ToArray());
-
-                var images = new List<SD.Bitmap>();
-                try
+                foreach (var f in _tempFiles)
                 {
-                    foreach (var f in _tempFiles)
-                    {
-                        var bmp = SD.Image.FromFile(f) as SD.Bitmap;
-                        if (bmp != null) images.Add(bmp);
-                    }
+                    var bmp = SD.Image.FromFile(f) as SD.Bitmap;
+                    if (bmp != null) images.Add(bmp);
+                }
 
-                    if (images.Count > 0)
-                    {
-                        var gap = 8;
-                        var totalWidth = images.Max(b => b.Width);
-                        var totalHeight = images.Sum(b => b.Height) + gap * (images.Count - 1);
+                if (images.Count > 0)
+                {
+                    var gap = 8;
+                    var totalWidth = images.Max(b => b.Width);
+                    var totalHeight = images.Sum(b => b.Height) + gap * (images.Count - 1);
 
-                        using var combined = new SD.Bitmap(totalWidth, totalHeight, SD.Imaging.PixelFormat.Format32bppArgb);
-                        combined.SetResolution(96, 96);
-                        using (var g = SD.Graphics.FromImage(combined))
+                    combined = new SD.Bitmap(totalWidth, totalHeight, SD.Imaging.PixelFormat.Format32bppArgb);
+                    combined.SetResolution(96, 96);
+                    using (var g = SD.Graphics.FromImage(combined))
+                    {
+                        g.Clear(SD.Color.White);
+                        var y = 0;
+                        foreach (var img in images)
                         {
-                            g.Clear(SD.Color.White);
-                            var y = 0;
-                            foreach (var img in images)
-                            {
-                                g.DrawImage(img, 0, y, img.Width, img.Height);
-                                y += img.Height + gap;
-                            }
+                            g.DrawImage(img, 0, y, img.Width, img.Height);
+                            y += img.Height + gap;
                         }
-                        dataObj.SetImage(GdiBitmapToWpf(combined));
                     }
                 }
-                finally
-                {
-                    foreach (var img in images)
-                        img.Dispose();
-                }
-
-                Clipboard.SetDataObject(dataObj, true);
-                return;
             }
-            catch { System.Threading.Thread.Sleep(100); }
+            finally
+            {
+                foreach (var img in images)
+                    img.Dispose();
+            }
+
+            if (!TryWriteClipboardRaw(combined, _tempFiles.ToArray()))
+                throw new Exception("剪贴板被其他程序占用，无法复制。请暂时关闭正在使用剪贴板的软件（如 MacDock 等剪贴板监听类工具）后重试");
         }
-        throw new Exception("无法访问剪贴板");
+        finally
+        {
+            combined?.Dispose();
+        }
     }
 
     private void CopyImageToClipboard(int index)
@@ -608,31 +740,9 @@ public partial class ImagePreviewWindow : Window
         if (index < 0 || index >= _tempFiles.Count) return;
         var filePath = _tempFiles[index];
 
-        for (int retry = 0; retry < 10; retry++)
-        {
-            try
-            {
-                Clipboard.Clear();
-                var dataObj = new DataObject();
-                dataObj.SetData(DataFormats.FileDrop, new[] { filePath });
-
-                using (var fs = new System.IO.FileStream(filePath, System.IO.FileMode.Open, System.IO.FileAccess.Read))
-                {
-                    dataObj.SetData("PNG", fs);
-                }
-
-                using (var bmp = SD.Image.FromFile(filePath) as SD.Bitmap)
-                {
-                    if (bmp != null)
-                        dataObj.SetImage(GdiBitmapToWpf(bmp));
-                }
-
-                Clipboard.SetDataObject(dataObj, true);
-                return;
-            }
-            catch { System.Threading.Thread.Sleep(100); }
-        }
-        throw new Exception("无法访问剪贴板");
+        using var bmp = SD.Image.FromFile(filePath) as SD.Bitmap;
+        if (!TryWriteClipboardRaw(bmp, new[] { filePath }))
+            throw new Exception("剪贴板被其他程序占用，无法复制。请暂时关闭正在使用剪贴板的软件后重试");
     }
 
     public void CopySingleImage(int index)
@@ -644,9 +754,9 @@ public partial class ImagePreviewWindow : Window
             txtStatus.Text = $"已复制第 {index + 1} 张图片";
             Close();
         }
-        catch
+        catch (Exception ex)
         {
-            MessageBox.Show(this, "无法访问剪贴板，请稍后重试", "错误", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(this, $"复制失败：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
@@ -675,6 +785,18 @@ public partial class ImagePreviewWindow : Window
     }
 
     private void BtnClose_Click(object sender, RoutedEventArgs e) => Close();
+
+    /// <summary>ESC 键关闭窗口。</summary>
+    protected override void OnPreviewKeyDown(KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+        {
+            Close();
+            e.Handled = true;
+            return;
+        }
+        base.OnPreviewKeyDown(e);
+    }
 
     protected override void OnMouseDoubleClick(MouseButtonEventArgs e)
     {
