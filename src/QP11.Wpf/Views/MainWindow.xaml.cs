@@ -518,14 +518,40 @@ public partial class MainWindow : Window
         SendVinFromToolbar();
     }
 
-    /// <summary>工具栏VIN输入框回车</summary>
-    private void TxtVinToolbar_PreviewKeyDown(object sender, KeyEventArgs e)
+    /// <summary>工具栏VIN输入框回车（Ctrl+V 剪贴板有图片时拦截走图片识别）</summary>
+    private async void TxtVinToolbar_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (e.Key == Key.V && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
+        {
+            byte[]? png = null;
+            try { png = Views.VinQueryWindow.TryGetClipboardImage(); } catch { /* 剪贴板异常按无图片处理 */ }
+            if (png != null)
+            {
+                e.Handled = true;
+                SendVinImageFromToolbar(png);
+            }
+            // 剪贴板无图片 → 不拦截，走默认文本粘贴
+            return;
+        }
+
         if (e.Key == Key.Enter)
         {
             e.Handled = true;
             SendVinFromToolbar();
         }
+    }
+
+    /// <summary>从工具栏发送VIN图片到查询窗口（窗口未打开时自动打开，识别成功自动打开适配列表）</summary>
+    private void SendVinImageFromToolbar(byte[] png)
+    {
+        if (_vinQueryWindow == null || !_vinQueryWindow.IsLoaded)
+            OpenVinQueryWindow();
+
+        var win = _vinQueryWindow;
+        if (win == null || !win.IsLoaded) return;
+
+        txtVinToolbar.Clear();
+        win.QueryFromExternalImage(png, "image/png", "剪贴板粘贴");
     }
 
     /// <summary>从工具栏发送VIN到查询窗口（窗口未打开时自动打开再发送）</summary>

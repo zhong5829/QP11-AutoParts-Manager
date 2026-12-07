@@ -9,6 +9,7 @@
         ResizeMode="CanResize"
         ShowInTaskbar="False"
         Background="#F5F5F5"
+        AllowDrop="True" PreviewDragOver="Window_DragOver" PreviewDrop="Window_Drop"
         KeyDown="Window_KeyDown">
     <Window.Resources>
         <!-- 值转换器 -->
@@ -22,7 +23,14 @@
         <!-- 用户消息气泡 -->
         <DataTemplate x:Key="UserMsgTpl">
             <StackPanel HorizontalAlignment="Right" Margin="40,4,8,4">
-                <Border Background="#2196F3" CornerRadius="8" Padding="10,8">
+                <!-- 图片缩略图气泡 -->
+                <Border Background="White" CornerRadius="8" Padding="4" Margin="0,0,0,2"
+                        BorderBrush="#E0E0E0" BorderThickness="1" HorizontalAlignment="Right" MaxWidth="320"
+                        Visibility="{Binding HasImagePreview, Converter={StaticResource BoolToVis}}">
+                    <Image Source="{Binding ImagePreview}" MaxWidth="300" MaxHeight="220" Stretch="Uniform"/>
+                </Border>
+                <Border Background="#2196F3" CornerRadius="8" Padding="10,8"
+                        Visibility="{Binding HasText, Converter={StaticResource BoolToVis}}">
                     <controls:FastCopyTextBox Text="{Binding Text}" Foreground="White" FontSize="14"
                              TextWrapping="Wrap" MaxWidth="360"
                              IsReadOnly="True" BorderThickness="0" Background="Transparent"
@@ -412,14 +420,19 @@
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <TextBox x:Name="txtVinInput" Text="{Binding VinInput, UpdateSourceTrigger=PropertyChanged}"
                              FontSize="14" Padding="8,6" VerticalContentAlignment="Center"
                              PreviewKeyDown="TxtVinInput_PreviewKeyDown"
                              BorderBrush="#CCCCCC">
-                        <TextBox.ToolTip>输入17位VIN码后按回车或点击发送</TextBox.ToolTip>
+                        <TextBox.ToolTip>输入17位VIN码后按回车或点击发送；支持粘贴/拖入车架号图片自动识别</TextBox.ToolTip>
                     </TextBox>
-                    <Button Grid.Column="1" Content="发送" Click="BtnQuery_Click"
+                    <Button Grid.Column="1" Content="📷" Click="BtnImage_Click"
+                            FontSize="14" Padding="10,6" Margin="6,0,0,0"
+                            Background="#E3F2FD" Foreground="#1565C0" BorderThickness="0" Cursor="Hand"
+                            ToolTip="选择车架号图片识别（也可直接 Ctrl+V 粘贴截图，或把图片拖进窗口）"/>
+                    <Button Grid.Column="2" Content="发送" Click="BtnQuery_Click"
                             FontSize="13" Padding="12,6" Margin="6,0,0,0"
                             Background="#2196F3" Foreground="White" BorderThickness="0"
                             IsEnabled="{Binding IsQuerying, Converter={StaticResource InvBool}}"/>
@@ -456,11 +469,16 @@
                 </Grid>
             </Border>
 
-            <!-- 统计信息 -->
+            <!-- 统计信息（含完整车架号） -->
             <Border Grid.Row="1" Background="White" Padding="12,8" BorderBrush="#E0E0E0" BorderThickness="0,0,0,1">
-                <StackPanel Orientation="Horizontal">
-                    <TextBlock FontSize="14" FontWeight="Bold" Foreground="#2196F3" VerticalAlignment="Center" Text="配件适配列表"/>
-                    <TextBlock x:Name="txtPartListSummary" FontSize="12" Foreground="#888" Margin="16,0,0,0" VerticalAlignment="Center"/>
+                <StackPanel>
+                    <!-- 车架号信息两行（仅 VIN 查询结果时显示，代码填充）：第一行 VIN+品牌车型年款，第二行 发动机/排量/底盘号/驱动/变速箱 -->
+                    <TextBlock x:Name="txtPartListVin" FontSize="13" Margin="0,0,0,2" Visibility="Collapsed" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="txtPartListVehicle" FontSize="12" Margin="0,0,0,4" Visibility="Collapsed" TextWrapping="Wrap"/>
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock FontSize="14" FontWeight="Bold" Foreground="#2196F3" VerticalAlignment="Center" Text="配件适配列表"/>
+                        <TextBlock x:Name="txtPartListSummary" FontSize="12" Foreground="#888" Margin="16,0,0,0" VerticalAlignment="Center"/>
+                    </StackPanel>
                 </StackPanel>
             </Border>
 
