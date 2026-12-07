@@ -692,6 +692,11 @@ public partial class VinQueryWindow : Window, INotifyPropertyChanged
                 return;
             }
 
+            // 解码成功即记录当前 VIN/车型（配件适配列表顶部的车架号信息行依赖它，
+            // 必须在 SyncPartListViewAfterQuery 切页之前赋值）
+            _currentVin = vin;
+            _currentVehicleInfo = vehicleInfo;
+
             // Step 2: 获取适配配件（自动加载所有页）
             var firstPage = await _vinService.GetPartCardsAsync(vin, vehicleInfo, 1);
 
@@ -748,8 +753,6 @@ public partial class VinQueryWindow : Window, INotifyPropertyChanged
                 Messages.Add(new VinChatMessage { IsUser = false, Text = "部分数据源查询异常: " + string.Join("; ", errorParts) });
                 RefreshSourceLoginStatus();
             }
-            _currentVin = vin;
-            _currentVehicleInfo = vehicleInfo;
         }
         catch (Exception ex)
         {
