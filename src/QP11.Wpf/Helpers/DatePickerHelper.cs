@@ -234,6 +234,7 @@ namespace QP11.Wpf.Helpers
                     e.Handled = true;
                     break;
             }
+
         }
 
         /// <summary>TextBox 级别方向键：已全部由 OnDpPreviewKeyDown 处理，此方法不再需要</summary>
@@ -598,7 +599,6 @@ namespace QP11.Wpf.Helpers
                 }
             }));
         }
-
         #endregion
 
         #region VisualTree 辅助

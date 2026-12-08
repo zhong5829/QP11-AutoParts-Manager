@@ -79,6 +79,18 @@ public class VinPartCard
     [System.Text.Json.Serialization.JsonIgnore]
     public bool ShowAdaptVehicle { get; set; }
 
+    /// <summary>适配页展示：合并分类内的小分类标签（如"内球头"/"前减振器"），仅运行时使用</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? SubCategory { get; set; }
+
+    /// <summary>适配页展示：小分类标题行标记（伪配件卡片，仅用于列表分组展示），仅运行时使用</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsSubHeader { get; set; }
+
+    /// <summary>适配页展示：小分类标题行文字，仅运行时使用</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? SubHeaderName { get; set; }
+
     /// <summary>第一张图片URL（用于列表显示）</summary>
     public string? FirstImgUrl => ImgUrlList.Count > 0 ? ImgUrlList[0] : null;
 }

@@ -475,10 +475,18 @@
                     <!-- 车架号信息两行（仅 VIN 查询结果时显示，代码填充）：第一行 VIN+品牌车型年款，第二行 发动机/排量/底盘号/驱动/变速箱 -->
                     <TextBlock x:Name="txtPartListVin" FontSize="13" Margin="0,0,0,2" Visibility="Collapsed" TextWrapping="Wrap"/>
                     <TextBlock x:Name="txtPartListVehicle" FontSize="12" Margin="0,0,0,4" Visibility="Collapsed" TextWrapping="Wrap"/>
-                    <StackPanel Orientation="Horizontal">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
                         <TextBlock FontSize="14" FontWeight="Bold" Foreground="#2196F3" VerticalAlignment="Center" Text="配件适配列表"/>
-                        <TextBlock x:Name="txtPartListSummary" FontSize="12" Foreground="#888" Margin="16,0,0,0" VerticalAlignment="Center"/>
-                    </StackPanel>
+                        <TextBlock x:Name="txtPartListSummary" Grid.Column="1" FontSize="12" Foreground="#888" Margin="16,0,0,0" VerticalAlignment="Center"/>
+                        <Button x:Name="btnCopyPartList" Grid.Column="2" Content="复制" Click="BtnCopyPartList_Click"
+                                FontSize="12" Padding="10,3" Margin="12,0,0,0" VerticalAlignment="Center"
+                                Background="#2196F3" Foreground="White" BorderThickness="0" Cursor="Hand"/>
+                    </Grid>
                 </StackPanel>
             </Border>
 
@@ -492,6 +500,7 @@
                 <!-- 左侧分类 -->
                 <Border Grid.Column="0" Background="White" BorderBrush="#E0E0E0" BorderThickness="0,0,1,0">
                     <ListBox x:Name="lstPartCategories" DisplayMemberPath="DisplayName"
+                             SelectionMode="Multiple" PreviewMouseLeftButtonDown="LstPartCategories_PreviewMouseLeftButtonDown"
                              SelectionChanged="LstPartCategories_SelectionChanged"
                              BorderThickness="0" FontSize="12" Padding="2"/>
                 </Border>
@@ -501,9 +510,29 @@
                     <ItemsControl x:Name="icPartItems">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
-                                <Border Background="White" CornerRadius="6" BorderBrush="#E0E0E0" BorderThickness="1"
-                                        Margin="0,3" Padding="8">
-                                    <Grid>
+                                <Border CornerRadius="6" Margin="0,3">
+                                    <Border.Style>
+                                        <Style TargetType="Border">
+                                            <Setter Property="Background" Value="White"/>
+                                            <Setter Property="BorderBrush" Value="#E0E0E0"/>
+                                            <Setter Property="BorderThickness" Value="1"/>
+                                            <Setter Property="Padding" Value="8"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsSubHeader}" Value="True">
+                                                    <Setter Property="Background" Value="Transparent"/>
+                                                    <Setter Property="BorderThickness" Value="0"/>
+                                                    <Setter Property="Padding" Value="0,4,0,0"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Border.Style>
+                                    <StackPanel>
+                                        <!-- 合并分类内的小分类标题行（仅伪卡片 IsSubHeader=true 时显示） -->
+                                        <Border Background="#EAF2FB" CornerRadius="4" Padding="10,5"
+                                                Visibility="{Binding IsSubHeader, Converter={StaticResource BoolToVis}}">
+                                            <TextBlock Text="{Binding SubHeaderName}" FontSize="12" FontWeight="Bold" Foreground="#1565C0"/>
+                                        </Border>
+                                        <Grid Visibility="{Binding IsSubHeader, Converter={StaticResource InvBoolToVis}}">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="60"/>
                                             <ColumnDefinition Width="*"/>
@@ -610,6 +639,7 @@
                                             </Button>
                                         </StackPanel>
                                     </Grid>
+                                    </StackPanel>
                                 </Border>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>

@@ -130,10 +130,10 @@ public partial class SellQueryControl : UserControl, ITabContent
         dtStart.SelectedDateChanged += OnDateRangeChanged;
         dtEnd.SelectedDateChanged += OnDateRangeChanged;
 
-        await LoadActiveClients(dtStart.SelectedDate!.Value, dtEnd.SelectedDate!.Value);
+        await LoadActiveClients(dtStart.SelectedDate!.Value, dtEnd.SelectedDate!.Value, ++_activeClientVersion);
     }
 
-    private async System.Threading.Tasks.Task LoadActiveClients(DateTime startDate, DateTime endDate)
+    private async System.Threading.Tasks.Task LoadActiveClients(DateTime startDate, DateTime endDate, int version)
     {
         try
         {
@@ -160,6 +160,9 @@ public partial class SellQueryControl : UserControl, ITabContent
 
             var clients = (await db.QueryAsync<ActiveClientItem>(sql,
                 new { Start = startDate, End = endDate })).ToList();
+
+            // 查询期间日期又变了（防抖后仍有残留并发），丢弃过期结果避免旧数据覆盖新数据
+            if (version != _activeClientVersion) return;
 
             _allActiveClients = SortActiveClients(clients);
 
@@ -190,11 +193,36 @@ public partial class SellQueryControl : UserControl, ITabContent
         }
     }
 
-    private async void OnDateRangeChanged(object? sender, SelectionChangedEventArgs e)
+    /// <summary>日期区间变更防抖计时器：方向键连续调整日期时，停止 500ms 后才触发一次查询</summary>
+    private System.Windows.Threading.DispatcherTimer? _dateRangeDebounce;
+
+    /// <summary>活跃客户查询版本号：只应用最后一次变更的查询结果，过期结果直接丢弃</summary>
+    private int _activeClientVersion;
+
+    private void OnDateRangeChanged(object? sender, SelectionChangedEventArgs e)
     {
         if (!dtStart.SelectedDate.HasValue || !dtEnd.SelectedDate.HasValue) return;
         if (dtStart.SelectedDate.Value > dtEnd.SelectedDate.Value) return;
-        await LoadActiveClients(dtStart.SelectedDate.Value, dtEnd.SelectedDate.Value);
+
+        // 方向键每按一次都会触发本事件（且 SelectedDateChanged 可能重复触发），
+        // 直接查询会在连续按键时叠加重量级聚合查询且区间越宽越慢——必须防抖
+        if (_dateRangeDebounce == null)
+        {
+            _dateRangeDebounce = new System.Windows.Threading.DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(500)
+            };
+            _dateRangeDebounce.Tick += async (s, _) =>
+            {
+                _dateRangeDebounce!.Stop();
+                if (!dtStart.SelectedDate.HasValue || !dtEnd.SelectedDate.HasValue) return;
+                if (dtStart.SelectedDate.Value > dtEnd.SelectedDate.Value) return;
+                var version = ++_activeClientVersion;
+                await LoadActiveClients(dtStart.SelectedDate.Value, dtEnd.SelectedDate.Value, version);
+            };
+        }
+        _dateRangeDebounce.Stop();
+        _dateRangeDebounce.Start();
     }
 
     private void LstActiveClient_DoubleClick(object sender, MouseButtonEventArgs e)
