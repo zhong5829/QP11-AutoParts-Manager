@@ -126,6 +126,11 @@ public partial class VinQueryWindow : Window, INotifyPropertyChanged
     private string? _currentVin;
     private VinDecodeResult? _currentVehicleInfo;
 
+    // 适配页当前展示的车架号/车型（来自对应结果消息，可能与最后一次查询不同——
+    // 打开历史结果气泡时二者会不一致，复制/点击复制必须用展示值而非最新查询值）
+    private string? _displayedVin;
+    private VinDecodeResult? _displayedVehicleInfo;
+
     public event PropertyChangedEventHandler? PropertyChanged;
     protected void OnPropertyChanged([CallerMemberName] string? name = null)
         => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
@@ -843,6 +848,10 @@ public partial class VinQueryWindow : Window, INotifyPropertyChanged
             // 本地库存匹配（无车型上下文，跳过车型评分）
             await _localMatchService.EnrichWithLocalDataAsync(allCategories.SelectMany(c => c.Products), null);
 
+            // 编号搜索不依赖车架号，先清空再切页，避免适配页顶部残留上一个车架号的车型信息
+            _currentVin = null;
+            _currentVehicleInfo = null;
+
             Messages.Add(new VinChatMessage
             {
                 IsUser = false,
@@ -858,9 +867,6 @@ public partial class VinQueryWindow : Window, INotifyPropertyChanged
                 Messages.Add(new VinChatMessage { IsUser = false, Text = "部分数据源查询异常: " + string.Join("; ", errorParts) });
                 RefreshSourceLoginStatus();
             }
-
-            _currentVin = null;
-            _currentVehicleInfo = null;
         }
         catch (Exception ex)
         {
@@ -1137,19 +1143,23 @@ public partial class VinQueryWindow : Window, INotifyPropertyChanged
         if (sender is not FrameworkElement fe) return;
         var msg = fe.DataContext as VinChatMessage;
         if (msg?.PartCategories == null || msg.PartCategories.Count == 0) return;
-        ShowPartListView(msg.PartCategories);
+        // 顶部车架号信息必须取本条消息自带的 VIN/车型，而非 _currentVin（最后一次查询）——
+        // 切换车架号后再点旧结果气泡时，二者不一致会导致车型信息张冠李戴
+        ShowPartListView(msg.PartCategories, msg.Vin, msg.VehicleInfo);
     }
 
-    private void ShowPartListView(List<VinPartCategoryGroup> categories)
+    private void ShowPartListView(List<VinPartCategoryGroup> categories, string? vin, VinDecodeResult? vehicleInfo)
     {
         _currentPartCategories = categories;
         _isShowingPartList = true;
+        _displayedVin = vin;
+        _displayedVehicleInfo = vehicleInfo;
 
-        // 顶部完整车架号信息两行（仅 VIN 查询结果时有；编号搜索时 _currentVin 为空则隐藏）
+        // 顶部完整车架号信息两行（仅 VIN 查询结果时有；编号搜索时 vin 为空则隐藏）
         // 第一行：车架号 + 品牌系列 + 车型 + 年款；第二行：发动机/排量/底盘号/驱动/变速箱
         txtPartListVin.Inlines.Clear();
         txtPartListVehicle.Inlines.Clear();
-        if (!string.IsNullOrEmpty(_currentVin))
+        if (!string.IsNullOrEmpty(vin))
         {
             var gray = System.Windows.Media.Brushes.Gray;
             var blue = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x15, 0x65, 0xC0));
@@ -1157,7 +1167,7 @@ public partial class VinQueryWindow : Window, INotifyPropertyChanged
 
             // 蓝色车架号做成可点击链接：点击复制 VIN 并弹悬浮气泡提示
             var vinLink = new System.Windows.Documents.Hyperlink(
-                new System.Windows.Documents.Run(_currentVin) { FontWeight = FontWeights.Bold })
+                new System.Windows.Documents.Run(vin) { FontWeight = FontWeights.Bold })
             {
                 Foreground = blue,
                 TextDecorations = null,
@@ -1166,9 +1176,10 @@ public partial class VinQueryWindow : Window, INotifyPropertyChanged
             vinLink.Click += VinLink_Click;
             txtPartListVin.Inlines.Add(vinLink);
             txtPartListVehicle.Visibility = Visibility.Collapsed;
-            if (_currentVehicleInfo is VinDecodeResult v)
+            if (vehicleInfo is VinDecodeResult v)
             {
-                var line1 = string.Join("  ", new[] { v.Brand, v.Series, v.Models,
+                // 完整车型名（品牌+系列/车型去重，如 广汽埃安Aion S PLUS），避免系列与车型重复展示
+                var line1 = string.Join("  ", new[] { BuildVehicleDisplayName(v),
                         string.IsNullOrEmpty(v.YearRange) ? "" : $"年款: {v.YearRange}" }
                     .Where(s => !string.IsNullOrEmpty(s)));
                 if (line1.Length > 0)
@@ -1197,7 +1208,7 @@ public partial class VinQueryWindow : Window, INotifyPropertyChanged
         }
 
         // 复制按钮仅在 VIN 查询结果页显示（编号搜索无车架号信息可复制）
-        btnCopyPartList.Visibility = string.IsNullOrEmpty(_currentVin) ? Visibility.Collapsed : Visibility.Visible;
+        btnCopyPartList.Visibility = string.IsNullOrEmpty(vin) ? Visibility.Collapsed : Visibility.Visible;
 
         var all = categories.SelectMany(c => c.Products).ToList();
         var allMatched = all.Count(p => p.IsLocalMatched);
@@ -1244,8 +1255,8 @@ public partial class VinQueryWindow : Window, INotifyPropertyChanged
     /// <summary>点击蓝色车架号：复制 17 位 VIN 并弹出"车架号已复制"悬浮气泡</summary>
     private void VinLink_Click(object sender, RoutedEventArgs e)
     {
-        if (string.IsNullOrEmpty(_currentVin)) return;
-        WinClipboard.SetText(_currentVin);
+        if (string.IsNullOrEmpty(_displayedVin)) return;
+        WinClipboard.SetText(_displayedVin);
         ShowCopyHint(txtPartListVin, "车架号已复制");
         e.Handled = true;
     }
@@ -1293,22 +1304,43 @@ public partial class VinQueryWindow : Window, INotifyPropertyChanged
     }
 
     /// <summary>
+    /// 组装完整车型名：品牌 + 系列/车型去重。车型(Models)已包含系列(Series)时只显示车型，
+    /// 避免出现「广汽埃安 Aion Aion S PLUS」这类重复；车型为空回退系列。
+    /// </summary>
+    private static string BuildVehicleDisplayName(VinDecodeResult v)
+    {
+        var series = v.Series ?? "";
+        var models = v.Models ?? "";
+
+        var modelPart = models;
+        if (string.IsNullOrEmpty(modelPart))
+        {
+            modelPart = series;
+        }
+        else if (!string.IsNullOrEmpty(series) && !models.StartsWith(series, StringComparison.Ordinal))
+        {
+            modelPart = series + models;
+        }
+
+        return $"{v.Brand}{modelPart}";
+    }
+
+    /// <summary>
     /// 组装复制文本：车架号信息三行 + 分隔线 + 选中分类的配件清单（选「全部」时仅车架号信息）。
     /// 空字段自动省略。
     /// </summary>
     private string? BuildCopyText()
     {
-        if (_currentVehicleInfo is not VinDecodeResult v || string.IsNullOrEmpty(_currentVin)) return null;
+        if (_displayedVehicleInfo is not VinDecodeResult v || string.IsNullOrEmpty(_displayedVin)) return null;
 
-        var lines = new List<string> { $"车架号:{_currentVin}" };
+        var lines = new List<string> { $"车架号:{_displayedVin}" };
 
-        // 第二行：品牌系列 + 年款
-        var brandSeries = $"{v.Brand}{v.Series}";
+        // 第二行：完整车型名（品牌+系列/车型去重，如 广汽埃安Aion S PLUS） + 年款
         var line2 = string.Join(" ", new[]
-            {
-                brandSeries,
-                string.IsNullOrEmpty(v.YearRange) ? "" : $"年款:{v.YearRange}",
-            }.Where(s => !string.IsNullOrEmpty(s)));
+        {
+            BuildVehicleDisplayName(v),
+            string.IsNullOrEmpty(v.YearRange) ? "" : $"年款:{v.YearRange}",
+        }.Where(s => !string.IsNullOrEmpty(s)));
         if (line2.Length > 0) lines.Add(line2);
 
         // 第三行：发动机 / 排量 / 底盘号 / 驱动 / 变速箱
@@ -1379,7 +1411,7 @@ public partial class VinQueryWindow : Window, INotifyPropertyChanged
         if (!_isShowingPartList) return;
         BackToChatView();
         if (categories != null && categories.Count > 0)
-            ShowPartListView(categories);
+            ShowPartListView(categories, _currentVin, _currentVehicleInfo);
     }
 
     /// <summary>
