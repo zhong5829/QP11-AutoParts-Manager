@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
@@ -23,11 +24,19 @@ public partial class PartFactoryNoWindow : Window
     /// <summary>三条件实时查询防抖计时器</summary>
     private readonly DispatcherTimer _searchTimer = new() { Interval = TimeSpan.FromMilliseconds(300) };
 
+    /// <summary>无限下滑加载：过滤结果与已渲染行</summary>
+    private const int PageSize = 200;
+    private List<PartData> _filteredParts = new();
+    private readonly ObservableCollection<PartData> _displayParts = new();
+    private int _loadedCount;
+    private bool _loadingMore;
+
     public PartFactoryNoWindow()
     {
         InitializeComponent();
         _service = App.ServiceProvider.GetRequiredService<PartFactoryNoService>();
         _searchTimer.Tick += (_, _) => { _searchTimer.Stop(); ApplyPartFilter(); };
+        dgParts.ItemsSource = _displayParts;
         Loaded += PartFactoryNoWindow_Loaded;
     }
 
@@ -61,14 +70,14 @@ public partial class PartFactoryNoWindow : Window
         }
     }
 
-    /// <summary>三条件过滤配件列表（编码/名称/车型 AND 组合，均为模糊匹配）</summary>
+    /// <summary>三条件过滤配件列表（编码/名称/车型 AND 组合，模糊匹配；结果分批渲染支持无限下滑）</summary>
     private void ApplyPartFilter()
     {
         var kwNo = txtSearchPartNo.Text?.Trim() ?? "";
         var kwName = txtSearchName.Text?.Trim() ?? "";
         var kwType = txtSearchCartype.Text?.Trim() ?? "";
 
-        IEnumerable<PartData> source = _allParts;
+        IEnumerable<PartData> source = _allParts.Where(p => !string.Equals(p.Place?.Trim(), "废品仓", StringComparison.Ordinal));
         if (kwNo.Length > 0)
             source = source.Where(p => p.Partno?.IndexOf(kwNo, StringComparison.OrdinalIgnoreCase) >= 0);
         if (kwName.Length > 0)
@@ -76,9 +85,37 @@ public partial class PartFactoryNoWindow : Window
         if (kwType.Length > 0)
             source = source.Where(p => p.Cartype?.IndexOf(kwType, StringComparison.OrdinalIgnoreCase) >= 0);
 
-        var items = source.Take(300).ToList();
-        dgParts.ItemsSource = items;
-        txtPartStats.Text = $"显示 {items.Count} 个";
+        _filteredParts = source.ToList();
+        _loadedCount = 0;
+        _loadingMore = false;
+        _displayParts.Clear();
+        LoadMoreParts();
+        txtPartStats.Text = $"显示 {_displayParts.Count}/{_filteredParts.Count} 个";
+    }
+
+    /// <summary>追加下一批过滤结果到列表（滚动到底部自动调用）</summary>
+    private void LoadMoreParts()
+    {
+        if (_loadedCount >= _filteredParts.Count) return;
+        foreach (var p in _filteredParts.Skip(_loadedCount).Take(PageSize))
+            _displayParts.Add(p);
+        _loadedCount += PageSize;
+        txtPartStats.Text = $"显示 {_displayParts.Count}/{_filteredParts.Count} 个";
+    }
+
+    /// <summary>滚动接近底部时自动加载下一批（无限下滑）</summary>
+    private void DgParts_ScrollChanged(object sender, ScrollChangedEventArgs e)
+    {
+        if (_loadingMore || e.ExtentHeight <= 0) return;
+        if (e.VerticalOffset + e.ViewportHeight >= e.ExtentHeight - 50 && _loadedCount < _filteredParts.Count)
+        {
+            _loadingMore = true;
+            dgParts.Dispatcher.BeginInvoke(() =>
+            {
+                try { LoadMoreParts(); }
+                finally { _loadingMore = false; }
+            }, DispatcherPriority.Background);
+        }
     }
 
     // ── 搜索交互：实时防抖 + 自动全选 + 左右方向键切换（与标签打印页一致） ──

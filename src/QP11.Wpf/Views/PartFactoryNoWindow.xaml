@@ -48,6 +48,7 @@
             <GroupBox Grid.Column="0" Header="配件列表（选择后管理其内部编号）" Padding="4">
                 <DataGrid x:Name="dgParts" AutoGenerateColumns="False" IsReadOnly="True"
                           SelectionChanged="DgParts_SelectionChanged"
+                          ScrollViewer.ScrollChanged="DgParts_ScrollChanged"
                           VirtualizingPanel.IsVirtualizing="True">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="编号" Width="100" Binding="{Binding Partno}"/>
