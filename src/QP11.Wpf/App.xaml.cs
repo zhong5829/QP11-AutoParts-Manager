@@ -103,6 +103,7 @@ public partial class App : Application
             DapperTypeMapper.Register<BillBaosun>();
             DapperTypeMapper.Register<DetailBaosun>();
             DapperTypeMapper.Register<Memo>();
+            DapperTypeMapper.Register<PartFactoryNo>();
 
             var services = new ServiceCollection();
             services.AddSingleton<IConfiguration>(configuration);
@@ -181,6 +182,7 @@ public partial class App : Application
             services.AddSingleton<MigrationService>();
             services.AddSingleton<MemoService>();
             services.AddSingleton<PrintLogService>();
+            services.AddSingleton<PartFactoryNoService>();
 
             // ViewModel
             services.AddTransient<SellViewModel>();
@@ -252,6 +254,21 @@ public partial class App : Application
 
             splash.Close();
             Log.Information("数据库连接检测通过，显示登录窗口");
+
+            // 启动时确保工厂内部编号绑定表存在（后台执行，失败仅记录日志不阻塞启动）
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await ServiceProvider.GetRequiredService<PartFactoryNoService>().EnsureTableAsync();
+                    Log.Information("part_factory_no 表就绪");
+                }
+                catch (Exception ex)
+                {
+                    Log.Warning(ex, "启动时创建 part_factory_no 表失败，将在首次使用时重试");
+                }
+            });
+
             await ShowLoginWindowAsync();
         }
         catch (Exception ex)

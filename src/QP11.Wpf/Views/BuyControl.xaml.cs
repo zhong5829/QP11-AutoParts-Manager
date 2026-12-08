@@ -363,6 +363,13 @@ public partial class BuyControl : UserControl, ITabContent
         dlg.ShowDialog();
     }
 
+    /// <summary>打开工厂内部编号绑定窗口（维护内部编号与配件编号的映射关系）</summary>
+    private void BtnFactoryNoBind_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new PartFactoryNoWindow { Owner = Window.GetWindow(this) };
+        dlg.ShowDialog();
+    }
+
     private void BtnExcelImport_Click(object sender, RoutedEventArgs e)
     {
         var dlg = new ExcelImportDialog { Owner = Window.GetWindow(this) };
@@ -381,6 +388,9 @@ public partial class BuyControl : UserControl, ITabContent
                 if (existing != null)
                 {
                     existing.Amount += item.Amount;
+                    // 导入行的编号是工厂表格原值（内部编号）：合并到已有行时用导入行编号覆盖，
+                    // 避免已有行（原编码）把明细区显示带回原编码
+                    existing.PartNo = item.PartNo;
                 }
                 else
                 {

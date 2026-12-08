@@ -56,6 +56,7 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
                 <TextBlock Text="配件编号 *" VerticalAlignment="Center" Margin="2" Foreground="Red"/>
@@ -78,6 +79,11 @@
 
                 <TextBlock Grid.Row="6" Text="备注" VerticalAlignment="Center" Margin="2"/>
                 <ComboBox Grid.Row="6" Grid.Column="1" x:Name="mapMemo" Margin="2" SelectionChanged="Mapping_SelectionChanged"/>
+
+                <TextBlock Grid.Row="7" Text="匹配方式" VerticalAlignment="Center" Margin="2"/>
+                <ComboBox Grid.Row="7" Grid.Column="1" x:Name="cmbMatchMode" Margin="2" Width="220"
+                          HorizontalAlignment="Left" SelectionChanged="CmbMatchMode_SelectionChanged"
+                          ToolTip="编号列与数据库配件的匹配依据：按内部编号匹配不到时标红需人工绑定，不自动新增"/>
             </Grid>
         </GroupBox>
 
@@ -86,6 +92,7 @@
                   LoadingRow="DgPreview_LoadingRow">
             <DataGrid.Columns>
                 <DataGridTextColumn Header="行号" Width="40" Binding="{Binding RowIndex}"/>
+                <DataGridTextColumn Header="内部编号" Width="90" Binding="{Binding FactoryNo}"/>
                 <DataGridTextColumn Header="配件编号" Width="90" Binding="{Binding PartNo}"/>
                 <DataGridTextColumn Header="配件名称" Width="100" Binding="{Binding PartName}"/>
                 <DataGridTextColumn Header="数量" Width="50" Binding="{Binding Amount}"/>
@@ -103,7 +110,7 @@
 
         <StackPanel Grid.Row="5" Orientation="Horizontal" HorizontalAlignment="Right">
             <CheckBox x:Name="chkMerge" Content="自动合并同编号配件" IsChecked="True" VerticalAlignment="Center" Margin="0,0,20,0"/>
-            <CheckBox x:Name="chkUpdateName" Content="更新配件名称" IsChecked="True" VerticalAlignment="Center" Margin="0,0,20,0"
+            <CheckBox x:Name="chkUpdateName" Content="更新配件名称" IsChecked="False" VerticalAlignment="Center" Margin="0,0,20,0"
                       ToolTip="编号相同但名称不同时，勾选则用表格名称更新数据库，不勾选则保持数据库原有名称"/>
             <Button Content="确认导入" Width="90" Margin="4,0" Click="BtnImport_Click" IsEnabled="False" x:Name="btnImport"/>
             <Button Content="取消" Width="70" Margin="4,0" Click="BtnCancel_Click"/>

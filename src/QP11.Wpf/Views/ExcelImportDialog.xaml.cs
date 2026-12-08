@@ -7,6 +7,7 @@ using System.Windows.Media;
 using Microsoft.Win32;
 using QP11.Core.Entities;
 using QP11.Core.Interfaces;
+using QP11.Services;
 using Microsoft.Extensions.DependencyInjection;
 using QP11.Wpf.Helpers;
 using QP11.Wpf.Services;
@@ -17,6 +18,8 @@ public class ImportRowResult
 {
     public int RowIndex { get; set; }
     public string? PartNo { get; set; }
+    /// <summary>表格原始编号（工厂内部编号），按内部编号匹配成功后 PartNo 会规范化为数据库原编码</summary>
+    public string? FactoryNo { get; set; }
     public string? PartName { get; set; }
     public decimal Amount { get; set; }
     public decimal InPrice { get; set; }
@@ -42,7 +45,9 @@ public enum ImportRowStatus
     Duplicate,
     InvalidPlace,
     MissingRequired,
-    NameDiff
+    NameDiff,
+    /// <summary>按内部编号匹配但绑定表中无此编号（不导入，需人工绑定）</summary>
+    UnboundFactoryNo
 }
 
 public partial class ExcelImportDialog : Window
@@ -50,6 +55,9 @@ public partial class ExcelImportDialog : Window
     private ExcelParseResult? _parseResult;
     private List<PartData> _allParts = new();
     private List<ImportRowResult> _previewData = new();
+
+    /// <summary>内部编号 → 配件ID 映射（绑定表快照，随配件列表一并加载）</summary>
+    private Dictionary<string, long> _factoryNoMap = new(StringComparer.OrdinalIgnoreCase);
 
     public List<BuyDetailItem> ImportedDetails { get; private set; } = new();
     public bool ImportConfirmed { get; private set; }
@@ -67,9 +75,24 @@ public partial class ExcelImportDialog : Window
         ["Memo"] = new() { "备注", "说明", "memo", "描述", "备注说明" }
     };
 
+    /// <summary>编号列匹配数据库配件的方式</summary>
+    private enum MatchMode
+    {
+        /// <summary>按内部编号（绑定表）</summary>
+        FactoryNo = 0,
+        /// <summary>按原编号（part_data.partno）</summary>
+        PartNo = 1
+    }
+
+    private MatchMode CurrentMatchMode =>
+        (MatchMode)Math.Max(0, cmbMatchMode.SelectedIndex);
+
     public ExcelImportDialog()
     {
         InitializeComponent();
+        cmbMatchMode.Items.Add("按内部编号");
+        cmbMatchMode.Items.Add("按原编号");
+        cmbMatchMode.SelectedIndex = 0;
         ShowLoading("正在加载配件数据...");
         _ = LoadPartsAsync();
     }
@@ -80,6 +103,13 @@ public partial class ExcelImportDialog : Window
         {
             var repo = App.ServiceProvider.GetRequiredService<IPartRepository>();
             _allParts = (await repo.GetAllAsync()).ToList();
+
+            var factoryNoService = App.ServiceProvider.GetRequiredService<PartFactoryNoService>();
+            var bindings = await factoryNoService.GetAllAsync();
+            _factoryNoMap = bindings
+                .Where(b => !string.IsNullOrWhiteSpace(b.FactoryNo))
+                .GroupBy(b => b.FactoryNo!.Trim(), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First().Partid, StringComparer.OrdinalIgnoreCase);
         }
         catch (Exception ex)
         {
@@ -262,6 +292,11 @@ public partial class ExcelImportDialog : Window
         RefreshPreview();
     }
 
+    private void CmbMatchMode_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        RefreshPreview();
+    }
+
     private void RefreshPreview()
     {
         if (_parseResult == null || _parseResult.Headers.Count == 0) return;
@@ -284,6 +319,7 @@ public partial class ExcelImportDialog : Window
             var item = new ImportRowResult { RowIndex = r + 1 };
 
             item.PartNo = mapPartNoIdx >= 0 && mapPartNoIdx < row.Count ? row[mapPartNoIdx] : null;
+            item.FactoryNo = item.PartNo;
             item.PartName = mapPartNameIdx >= 0 && mapPartNameIdx < row.Count ? row[mapPartNameIdx] : null;
             item.Cartype = mapCartypeIdx >= 0 && mapCartypeIdx < row.Count ? row[mapCartypeIdx] : null;
             item.Place = mapPlaceIdx >= 0 && mapPlaceIdx < row.Count ? row[mapPlaceIdx] : null;
@@ -319,6 +355,18 @@ public partial class ExcelImportDialog : Window
                 continue;
             }
 
+            // 编号规范化：表格编号（工厂内部编号）在绑定表中命中时，
+            // 立即还原为配件数据库原编码——明细区、入库清单、采购单打印全链路均显示原编码；
+            // 表格原始内部编号保留在 item.FactoryNo 供内部编号匹配使用
+            var modeNorm = CurrentMatchMode;
+            if (modeNorm != MatchMode.PartNo
+                && _factoryNoMap.TryGetValue(item.PartNo!.Trim(), out var normPid))
+            {
+                var normPart = _allParts.FirstOrDefault(p => p.Partid == normPid);
+                if (!string.IsNullOrWhiteSpace(normPart?.Partno))
+                    item.PartNo = normPart.Partno;
+            }
+
             var partNoKey = item.PartNo.Trim().ToUpper();
             if (seenPartNos.ContainsKey(partNoKey))
             {
@@ -332,8 +380,27 @@ public partial class ExcelImportDialog : Window
             }
             seenPartNos[partNoKey] = 1;
 
-            var matched = _allParts.FirstOrDefault(p =>
-                string.Equals(p.Partno?.Trim(), item.PartNo?.Trim(), StringComparison.OrdinalIgnoreCase));
+            // 匹配模式：先内部编号（绑定表）后原编号（part_data.partno），按选择可只用其一
+            var mode = CurrentMatchMode;
+            var matched = (PartData?)null;
+            var matchSource = "";
+
+            if (mode != MatchMode.PartNo)
+            {
+                var factoryKey = item.FactoryNo?.Trim();
+                if (!string.IsNullOrEmpty(factoryKey) && _factoryNoMap.TryGetValue(factoryKey, out var fpid))
+                {
+                    matched = _allParts.FirstOrDefault(p => p.Partid == fpid);
+                    if (matched != null) matchSource = "内部编号";
+                }
+            }
+
+            if (matched == null && mode != MatchMode.FactoryNo)
+            {
+                matched = _allParts.FirstOrDefault(p =>
+                    string.Equals(p.Partno?.Trim(), item.PartNo?.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (matched != null) matchSource = "原编号";
+            }
 
             if (matched != null)
             {
@@ -365,8 +432,14 @@ public partial class ExcelImportDialog : Window
                 else
                 {
                     item.Status = ImportRowStatus.Exists;
-                    item.StatusText = "✓ 已存在";
+                    item.StatusText = matchSource == "内部编号" ? "✓ 已存在(内部编号匹配)" : "✓ 已存在";
                 }
+            }
+            else if (mode == MatchMode.FactoryNo)
+            {
+                // 按内部编号模式：未绑定编号不自动新增，标红人工处理
+                item.Status = ImportRowStatus.UnboundFactoryNo;
+                item.StatusText = "✗ 内部编号未绑定";
             }
             else
             {
@@ -386,8 +459,9 @@ public partial class ExcelImportDialog : Window
         var newCount = _previewData.Count(r => r.Status == ImportRowStatus.NewPart);
         var invalidCount = _previewData.Count(r => r.Status == ImportRowStatus.InvalidPlace);
         var missingCount = _previewData.Count(r => r.Status == ImportRowStatus.MissingRequired);
+        var unboundCount = _previewData.Count(r => r.Status == ImportRowStatus.UnboundFactoryNo);
 
-        txtStats.Text = $"总计 {_previewData.Count} 行 | ✓已存在 {existsCount} 个 | ⚠名称不同 {nameDiffCount} 个 | ⚠重复 {dupCount} 个 | ✗新配件 {newCount} 个(自动新增) | ✗废品仓 {invalidCount} 个 | ✗无效 {missingCount} 个";
+        txtStats.Text = $"总计 {_previewData.Count} 行 | ✓已存在 {existsCount} 个 | ⚠名称不同 {nameDiffCount} 个 | ⚠重复 {dupCount} 个 | ✗新配件 {newCount} 个(自动新增) | ✗内部编号未绑定 {unboundCount} 个 | ✗废品仓 {invalidCount} 个 | ✗无效 {missingCount} 个";
 
         btnImport.IsEnabled = _previewData.Any(r => r.Status == ImportRowStatus.Exists || r.Status == ImportRowStatus.NewPart || r.Status == ImportRowStatus.Duplicate || r.Status == ImportRowStatus.NameDiff);
     }
@@ -410,8 +484,7 @@ public partial class ExcelImportDialog : Window
                 e.Row.Background = new SolidColorBrush(Color.FromArgb(40, 255, 165, 0));
                 break;
             case ImportRowStatus.InvalidPlace:
-                e.Row.Background = new SolidColorBrush(Color.FromArgb(50, 255, 0, 0));
-                break;
+            case ImportRowStatus.UnboundFactoryNo:
             case ImportRowStatus.MissingRequired:
                 e.Row.Background = new SolidColorBrush(Color.FromArgb(50, 255, 0, 0));
                 break;
@@ -472,9 +545,10 @@ public partial class ExcelImportDialog : Window
 
         var invalidItems = _previewData.Where(r =>
             r.Status == ImportRowStatus.InvalidPlace || r.Status == ImportRowStatus.MissingRequired).ToList();
+        var unboundItems = _previewData.Where(r => r.Status == ImportRowStatus.UnboundFactoryNo).ToList();
 
         var nameDiffCount = validItems.Count(r => r.Status == ImportRowStatus.NameDiff);
-        if (invalidItems.Count > 0 || nameDiffCount > 0)
+        if (invalidItems.Count > 0 || nameDiffCount > 0 || unboundItems.Count > 0)
         {
             var msg = "";
             if (nameDiffCount > 0)
@@ -482,6 +556,10 @@ public partial class ExcelImportDialog : Window
                 msg += updateName
                     ? $"有 {nameDiffCount} 条配件编号相同但名称不同，将用表格名称更新数据库。\n\n"
                     : $"有 {nameDiffCount} 条配件编号相同但名称不同，将保持数据库原有名称。\n\n";
+            }
+            if (unboundItems.Count > 0)
+            {
+                msg += $"有 {unboundItems.Count} 行内部编号未绑定（可在「编号绑定」窗口绑定后重新导入），将跳过这些行。\n\n";
             }
             if (invalidItems.Count > 0)
             {

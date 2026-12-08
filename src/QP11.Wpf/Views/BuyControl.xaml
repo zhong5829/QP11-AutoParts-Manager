@@ -47,6 +47,8 @@
             <Button Grid.Column="6" Content="表格导入" Width="75" Margin="4,2" Click="BtnExcelImport_Click"/>
             <Button Grid.Column="7" Content="采购转销售" Width="85" Margin="4,2" Click="BtnBuyToSell_Click"/>
             <Button Grid.Column="8" Content="打印预览" Width="75" Margin="4,2" Click="BtnPrintBill_Click"/>
+            <Button Grid.Column="9" Content="编号绑定" Width="75" Margin="4,2" Click="BtnFactoryNoBind_Click"
+                    ToolTip="维护工厂内部编号与配件编号的绑定关系，表格导入时可按内部编号匹配"/>
         </Grid>
 
         <!-- Row1: Left-Right Master-Detail -->
