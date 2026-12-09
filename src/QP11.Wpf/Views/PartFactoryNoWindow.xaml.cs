@@ -36,6 +36,16 @@ public partial class PartFactoryNoWindow : Window
     /// 故统一以档案仓位兜底判断。</summary>
     private Dictionary<long, string?> _origPlaceMap = new();
 
+    /// <summary>绑定数快照（partid → 绑定的内部编号数量），配件列表"绑定数"列用</summary>
+    private Dictionary<long, int> _bindCountMap = new();
+
+    /// <summary>把绑定数快照套到配件行上（未绑定的显示为空）</summary>
+    private void ApplyBindCounts(IEnumerable<PartData> parts)
+    {
+        foreach (var p in parts)
+            p.BindCount = _bindCountMap.TryGetValue(p.Partid, out var c) && c > 0 ? c : null;
+    }
+
     public PartFactoryNoWindow()
     {
         InitializeComponent();
@@ -62,6 +72,11 @@ public partial class PartFactoryNoWindow : Window
                 if (stockMap.TryGetValue(p.Partid, out var amt))
                     p.StockAmount = amt;
             }
+
+            // 填充绑定数列
+            _bindCountMap = await _service.GetBindingCountsAsync();
+            ApplyBindCounts(_allParts);
+
             txtStatus.Text = $"配件共 {_allParts.Count} 个";
         }
         catch (Exception ex)
@@ -175,6 +190,9 @@ public partial class PartFactoryNoWindow : Window
                 Isck = p.Isck,
                 StockWarning = p.Warning
             }).ToList();
+
+            // 多条件查询结果补上绑定数（列表对象是新new的，快照按 partid 回填）
+            ApplyBindCounts(_allParts);
 
             // 清空三条件，让多条件查询结果完整显示（三条件仍可在结果内继续回车过滤）
             txtSearchPartNo.Text = "";
@@ -311,6 +329,11 @@ public partial class PartFactoryNoWindow : Window
             }
 
             txtStatus.Text = $"已绑定内部编号 {factoryNo} → {_selectedPart.Partno}";
+            // 绑定数列同步 +1（PartData 非 INPC，Items.Refresh 刷新当前行显示）
+            _bindCountMap.TryGetValue(_selectedPart.Partid, out var prevCnt);
+            _bindCountMap[_selectedPart.Partid] = prevCnt + 1;
+            _selectedPart.BindCount = prevCnt + 1;
+            dgParts.Items.Refresh();
             // 工厂名称保留不清空：连续给多个配件绑定同一工厂时无需重复选择，
             // 切换配件也不清除，仅用户手动改名时才变更
             txtFactoryNo.Text = "";
@@ -335,6 +358,13 @@ public partial class PartFactoryNoWindow : Window
         {
             await _service.DeleteAsync(binding.Id);
             txtStatus.Text = $"已删除内部编号 {binding.FactoryNo}";
+            // 绑定数列同步 -1
+            if (_bindCountMap.TryGetValue(binding.Partid, out var cur) && cur > 1)
+                _bindCountMap[binding.Partid] = cur - 1;
+            else
+                _bindCountMap.Remove(binding.Partid);
+            ApplyBindCounts(_displayParts);
+            dgParts.Items.Refresh();
             await LoadBindingsAsync();
         }
         catch (Exception ex)

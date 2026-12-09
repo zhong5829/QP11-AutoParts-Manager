@@ -578,6 +578,7 @@ public partial class PurchaseOrderWindow : Window
         var detailsTable = new System.Data.DataTable("计划明细");
         detailsTable.Columns.Add("单号", typeof(string));
         detailsTable.Columns.Add("配件编码", typeof(string));
+        detailsTable.Columns.Add("内部编号", typeof(string));
         detailsTable.Columns.Add("名称", typeof(string));
         detailsTable.Columns.Add("车型", typeof(string));
         detailsTable.Columns.Add("单位", typeof(string));
@@ -588,13 +589,22 @@ public partial class PurchaseOrderWindow : Window
         try
         {
             IsEnabled = false;
+
+            // 内部编号映射：partid → 工厂内部编号（多个用逗号拼接），未绑定的导出为空
+            var factoryNoService = App.ServiceProvider.GetRequiredService<QP11.Services.PartFactoryNoService>();
+            var factoryNoMap = (await factoryNoService.GetAllAsync())
+                .GroupBy(x => x.Partid)
+                .ToDictionary(g => g.Key, g => string.Join(",", g.Select(x => x.FactoryNo)));
+
             foreach (var b in bills)
             {
                 if (string.IsNullOrEmpty(b.Sn)) continue;
                 var details = await _jhdhRepo.GetDetailsAsync(b.Sn);
                 foreach (var d in details)
                 {
-                    detailsTable.Rows.Add(d.Sn, d.Partno, d.Name, d.Cartype, d.Unit,
+                    var factoryNo = d.Partid.HasValue && factoryNoMap.TryGetValue(d.Partid.Value, out var fno)
+                        ? fno : "";
+                    detailsTable.Rows.Add(d.Sn, d.Partno, factoryNo, d.Name, d.Cartype, d.Unit,
                         d.Price?.ToString("N2") ?? "0", d.Amount?.ToString() ?? "0",
                         d.Total?.ToString("N2") ?? "0");
                 }
@@ -603,7 +613,7 @@ public partial class PurchaseOrderWindow : Window
             var detailSum = detailsTable.Rows.Count > 0
                 ? detailsTable.AsEnumerable().Sum(r => decimal.TryParse(r["小计"]?.ToString(), out var v) ? v : 0m).ToString("N2")
                 : "0";
-            detailsTable.Rows.Add($"共{detailsTable.Rows.Count}条", "", "", "", "", "", "", detailSum);
+            detailsTable.Rows.Add($"共{detailsTable.Rows.Count}条", "", "", "", "", "", "", "", detailSum);
 
             var exportSvc = new QP11.Services.ExportService();
             var (path, error) = await exportSvc.ExportMultiSheetAsync(

@@ -93,6 +93,16 @@ public class PartFactoryNoService
             new { Partid = partid })).ToList();
     }
 
+    /// <summary>按配件统计绑定数量（partid → 绑定数），配件列表"绑定数"列用</summary>
+    public async Task<Dictionary<long, int>> GetBindingCountsAsync()
+    {
+        await EnsureTableAsync();
+        using var db = await CreateConnectionAsync();
+        var rows = await db.QueryAsync<(long Partid, int Cnt)>(
+            $"SELECT CAST(partid AS bigint) AS Item1, COUNT(*) AS Item2 FROM {TableName} GROUP BY partid");
+        return rows.ToDictionary(r => r.Partid, r => r.Cnt);
+    }
+
     /// <summary>
     /// 新增绑定。返回错误消息（null 表示成功）；
     /// 重复编号检测：同一内部编号全库仅允许绑定一次，重复时提示已绑定的配件名称。

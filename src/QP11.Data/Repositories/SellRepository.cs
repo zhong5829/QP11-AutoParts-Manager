@@ -8,6 +8,7 @@ using Dapper;
 using QP11.Core.Constants;
 using QP11.Core.Entities;
 using QP11.Core.Interfaces;
+using QP11.Core.Models;
 using QP11.Data.Infrastructure;
 
 namespace QP11.Data.Repositories;
@@ -198,8 +199,28 @@ public class SellRepository : ISellRepository
         return result;
     }
 
-    public async Task<IEnumerable<dynamic>> GetDetailListAsync(DateTime? startDate = null, DateTime? endDate = null, string? client = null, string? worker = null)
+    /// <summary>按客户名称关键字解析 cid 列表（client_infor 仅 3276 行，LIKE 全扫 ~3ms）。
+    /// 用于客户筛选两步化：直接 LEFT JOIN client_infor + ci.name LIKE 会触发
+    /// SQL Server 2000 烂计划（bill_sell 逐行探测 LIKE，实测固定 ~840ms 与结果行数无关）</summary>
+    public async Task<List<string>> GetClientCidsByKeywordAsync(string? keyword)
     {
+        if (string.IsNullOrWhiteSpace(keyword)) return new List<string>();
+        using var db = await CreateConnectionAsync();
+        return (await db.QueryAsync<string>(
+            "SELECT cid FROM client_infor WHERE name LIKE @Kw",
+            new { Kw = "%" + keyword.Trim() + "%" })).ToList();
+    }
+
+    public async Task<IEnumerable<SellDetailRow>> GetDetailListAsync(DateTime? startDate = null, DateTime? endDate = null, string? client = null, string? worker = null)
+    {
+        // 客户筛选两步化：先解析 cid 再走 bill_sell_idx_cid 索引（规避 JOIN+LIKE 烂计划）
+        List<string>? cids = null;
+        if (!string.IsNullOrEmpty(client))
+        {
+            cids = await GetClientCidsByKeywordAsync(client);
+            if (cids.Count == 0) return Enumerable.Empty<SellDetailRow>();
+        }
+
         using var db = await CreateConnectionAsync();
         var sql = @"SELECT detail_sell.sn, detail_sell.partid, detail_sell.partno, detail_sell.name,
                     detail_sell.amount, detail_sell.price, detail_sell.bill_price,
@@ -216,26 +237,39 @@ public class SellRepository : ISellRepository
                     WHERE detail_sell.amount <> 0 AND ISNULL(bill_sell.flag,0) != -1";
         if (startDate.HasValue) sql += " AND bill_sell.datetime >= @Start";
         if (endDate.HasValue) sql += " AND bill_sell.datetime < DATEADD(day, 1, @End)";
-        if (!string.IsNullOrEmpty(client)) sql += " AND client_infor.name LIKE @Client";
+        if (cids != null) sql += " AND bill_sell.client IN @Cids";
         if (!string.IsNullOrEmpty(worker)) sql += " AND (work_infor.name LIKE @Worker OR bill_sell.worker LIKE @Worker)";
         sql += " ORDER BY detail_sell.sn DESC";
-        return await db.QueryAsync<dynamic>(sql, new { Start = startDate, End = endDate, Client = $"%{client}%", Worker = $"%{worker}%" });
+        return await db.QueryAsync<SellDetailRow>(sql, new { Start = startDate, End = endDate, Cids = cids, Worker = $"%{worker}%" });
     }
 
     /// <summary>
     /// 反查发生过退货的销售单号集合：退货单（flag=2）明细的 tsn 指向原销售单号。
-    /// 不带日期条件——退货可能发生在查询日期范围之外，须按单号集合全库反查
+    /// 用 JOIN 原单限定日期范围——旧版 d.tsn IN (大单号集合) 在 SQL Server 2000 上
+    /// 生成逐行探测计划，一年跨度实测 50 秒；JOIN 版 0.5 秒（93 倍）
     /// </summary>
-    public async Task<IEnumerable<string>> GetReturnedSourceSnsAsync(IEnumerable<string> sns)
+    public async Task<IEnumerable<string>> GetReturnedSourceSnsAsync(DateTime? startDate, DateTime? endDate)
     {
-        var snList = sns.Where(s => !string.IsNullOrEmpty(s)).Distinct().ToList();
-        if (snList.Count == 0) return Enumerable.Empty<string>();
         using var db = await CreateConnectionAsync();
         var sql = @"SELECT DISTINCT d.tsn
                     FROM detail_sell d
+                    INNER JOIN bill_sell rb ON rb.sn = d.sn
+                    INNER JOIN bill_sell ob ON ob.sn = d.tsn
+                    WHERE ISNULL(rb.flag, 0) = 2
+                      AND ISNULL(ob.flag, 0) = 1
+                      AND ob.datetime >= @Start AND ob.datetime < DATEADD(day, 1, @End)";
+        return await db.QueryAsync<string>(sql, new { Start = startDate, End = endDate });
+    }
+
+    /// <summary>判断单张销售单是否发生过退货（退货单明细 tsn 指向该单）</summary>
+    public async Task<bool> IsReturnedSourceSnAsync(string sn)
+    {
+        using var db = await CreateConnectionAsync();
+        var sql = @"SELECT COUNT(1)
+                    FROM detail_sell d
                     INNER JOIN bill_sell b ON b.sn = d.sn
-                    WHERE ISNULL(b.flag, 0) = 2 AND d.tsn IN @Sns";
-        return await db.QueryAsync<string>(sql, new { Sns = snList });
+                    WHERE ISNULL(b.flag, 0) = 2 AND d.tsn = @Sn";
+        return await db.ExecuteScalarAsync<int>(sql, new { Sn = sn }) > 0;
     }
 
     /// <summary>

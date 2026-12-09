@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using QP11.Core.Constants;
 using QP11.Core.Entities;
 using QP11.Core.Interfaces;
+using QP11.Core.Models;
 
 namespace QP11.Wpf.ViewModels;
 
@@ -61,19 +62,27 @@ public class SellQueryViewModel : BaseViewModel
     }
 
     /// <summary>
-    /// 加载销售明细列表
+    /// 加载销售明细列表（强类型行，替代 dynamic）
     /// </summary>
-    public async Task<IEnumerable<dynamic>> LoadDetailListAsync(DateTime? startDate, DateTime? endDate, string? client, string? worker)
+    public async Task<IEnumerable<SellDetailRow>> LoadDetailListAsync(DateTime? startDate, DateTime? endDate, string? client, string? worker)
     {
         return await _sellRepo.GetDetailListAsync(startDate, endDate, client, worker);
     }
 
     /// <summary>
-    /// 反查发生过退货的销售单号集合（退货单明细 tsn 指向原销售单，不带日期条件）
+    /// 按客户名称关键字解析 cid 列表（客户筛选两步化第一步）
     /// </summary>
-    public async Task<IEnumerable<string>> GetReturnedSourceSnsAsync(IEnumerable<string> sns)
+    public async Task<List<string>> GetClientCidsAsync(string? keyword)
     {
-        return await _sellRepo.GetReturnedSourceSnsAsync(sns);
+        return await _sellRepo.GetClientCidsByKeywordAsync(keyword);
+    }
+
+    /// <summary>
+    /// 反查发生过退货的销售单号集合（退货单明细 tsn 指向原销售单，JOIN 原单限定日期范围）
+    /// </summary>
+    public async Task<IEnumerable<string>> GetReturnedSourceSnsAsync(DateTime? startDate, DateTime? endDate)
+    {
+        return await _sellRepo.GetReturnedSourceSnsAsync(startDate, endDate);
     }
 
     /// <summary>

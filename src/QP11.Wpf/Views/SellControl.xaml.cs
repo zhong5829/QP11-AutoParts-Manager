@@ -1251,8 +1251,8 @@ public partial class SellControl : UserControl, ITabContent
             }
 
             // 发生过退货的销售单：编辑前需密码验证（防误改已产生退货关联的单据）
-            var returnedSns = await _sellRepo.GetReturnedSourceSnsAsync(new[] { _selectedBill.Sn! });
-            if (returnedSns.Any())
+            var hasReturned = await _sellRepo.IsReturnedSourceSnAsync(_selectedBill.Sn!);
+            if (hasReturned)
             {
                 var returnedEditDlg = new MemoConfirmDialog(App.CurrentUser!);
                 returnedEditDlg.Title = "已退货销售单编辑验证";
@@ -1411,7 +1411,13 @@ public partial class SellControl : UserControl, ITabContent
         mainWin?.OpenFunctionTab("138", "销售退货");
     }
 
-    public void OnCancel() => ClearBill();
+    public void OnCancel()
+    {
+        // F9 取消 = 放弃当前开单回到初始状态：重置表单 + 重置配件查询条件与列表；
+        // 与 F3 模式往返"保留查询结果"的语义区分开
+        ClearBill();
+        ResetPartQuery();
+    }
 
     public void OnHistory() { }
 

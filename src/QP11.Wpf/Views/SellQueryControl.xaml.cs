@@ -199,6 +199,9 @@ public partial class SellQueryControl : UserControl, ITabContent
     /// <summary>活跃客户查询版本号：只应用最后一次变更的查询结果，过期结果直接丢弃</summary>
     private int _activeClientVersion;
 
+    /// <summary>退货反查后台回填版本号：快速连续查询时丢弃过期反查结果</summary>
+    private int _returnedQueryVersion;
+
     private void OnDateRangeChanged(object? sender, SelectionChangedEventArgs e)
     {
         if (!dtStart.SelectedDate.HasValue || !dtEnd.SelectedDate.HasValue) return;
@@ -353,6 +356,24 @@ public partial class SellQueryControl : UserControl, ITabContent
     {
         try
         {
+            // 客户筛选两步化：先解析 cid（client_infor 小表 LIKE ~3ms），主查询改 bs.client IN @Cids
+            // 走 bill_sell_idx_cid 索引——直接 LEFT JOIN client_infor + ci.name LIKE 会触发
+            // SQL Server 2000 烂计划（bill_sell 逐行探测 LIKE，实测固定 ~840ms 与结果行数无关）
+            List<string>? cids = null;
+            if (!string.IsNullOrEmpty(client))
+            {
+                cids = await _viewModel.GetClientCidsAsync(client);
+                if (cids.Count == 0)
+                {
+                    _currentBills = new List<SellBillItem>();
+                    dgBills.ItemsSource = _currentBills;
+                    txtBillCount.Text = "单据数: 0";
+                    txtBillSumTotal.Text = "0";
+                    txtBillSumBillTotal.Text = "0";
+                    return;
+                }
+            }
+
             var dbFactory = App.ServiceProvider.GetRequiredService<IDbConnectionFactory>();
             using var db = await dbFactory.CreateAsync();
             var sql = @"SELECT bs.sn AS Sn, bs.datetime AS Datetime,
@@ -370,7 +391,7 @@ public partial class SellQueryControl : UserControl, ITabContent
 
             if (dtStart.SelectedDate.HasValue) sql += $" AND bs.datetime >= '{dtStart.SelectedDate.Value:yyyy-MM-dd}'";
             if (dtEnd.SelectedDate.HasValue) sql += $" AND bs.datetime < DATEADD(day, 1, '{dtEnd.SelectedDate.Value:yyyy-MM-dd}')";
-            if (!string.IsNullOrEmpty(client)) sql += $" AND ci.name LIKE '%{client.Replace("'", "''")}%'";
+            if (cids != null) sql += " AND bs.client IN @Cids";
             if (!string.IsNullOrEmpty(worker))
             {
                 var w = worker.Replace("'", "''");
@@ -378,7 +399,7 @@ public partial class SellQueryControl : UserControl, ITabContent
             }
             sql += " ORDER BY bs.sn DESC";
 
-            _currentBills = (await db.QueryAsync<SellBillItem>(sql)).ToList();
+            _currentBills = (await db.QueryAsync<SellBillItem>(sql, new { Cids = cids })).ToList();
             dgBills.ItemsSource = _currentBills;
 
             txtBillCount.Text = $"单据数: {_currentBills.Count}";
@@ -400,43 +421,60 @@ public partial class SellQueryControl : UserControl, ITabContent
 
             _currentDetails = rawData.Select(r => new SellQueryDetailItem
             {
-                Sn = Convert.ToString(r.sn),
-                Partid = r.partid as long?,
-                Partno = Convert.ToString(r.partno),
-                Name = Convert.ToString(r.name),
-                Amount = Convert.ToDecimal(r.amount),
-                Price = r.price as decimal?,
-                BillPrice = r.bill_price as decimal?,
-                Cartype = Convert.ToString(r.cartype),
-                CarMark = Convert.ToString(r.car_mark),
-                Memo = Convert.ToString(r.memo),
-                Datetime = r.datetime as DateTime?,
-                Unit = Convert.ToString(r.unit),
-                Stotal = r.stotal as decimal?,
-                Btotal = r.btotal as decimal?,
-                Id = r.id as long?,
-                Tsn = Convert.ToString(r.tsn),
-                Type = Convert.ToString(r.type),
-                Place = Convert.ToString(r.place),
-                Flag = r.flag as int?,
-                Cb = r.cb as int?,
-                PartTh = Convert.ToString(r.part_th),
-                PartGg = Convert.ToString(r.part_gg),
-                PartCclb = Convert.ToString(r.part_cclb),
-                BillFlag = r.bill_flag as int?,
-                Client = Convert.ToString(r.client),
-                Worker = Convert.ToString(r.worker)
+                Sn = r.Sn,
+                Partid = r.Partid,
+                Partno = r.Partno,
+                Name = r.Name,
+                Amount = r.Amount,
+                Price = r.Price,
+                BillPrice = r.BillPrice,
+                Cartype = r.Cartype,
+                CarMark = r.CarMark,
+                Memo = r.Memo,
+                Datetime = r.Datetime,
+                Unit = r.Unit,
+                Stotal = r.Stotal,
+                Btotal = r.Btotal,
+                Id = r.Id,
+                Tsn = r.Tsn,
+                Type = r.Type,
+                Place = r.Place,
+                Flag = r.Flag,
+                Cb = r.Cb,
+                PartTh = r.PartTh,
+                PartGg = r.PartGg,
+                PartCclb = r.PartCclb,
+                BillFlag = r.BillFlag,
+                Client = r.Client,
+                Worker = r.Worker
             }).ToList();
 
-            // 标记发生过退货的销售单行（退货单明细 tsn 指向原销售单，不带日期条件全库反查，覆盖查询范围外的退货）
+            // 标记发生过退货的销售单行：反查移到后台异步回填（实测两年跨度 ~1.8s，
+            // 串行等待会拖慢主查询），HasReturned 为 INPC 属性回填后界面自动刷新标记；
+            // 版本号丢弃过期结果，防止快速连续查询时旧反查覆盖新列表
             // 普通销售单 flag=1（Confirmed），退单=2/报损=3 在双击处单独拦截，不参与反查
-            var saleSns = _currentDetails
-                .Where(d => d.BillFlag == (int)BusinessConstants.BillFlag.Confirmed && !string.IsNullOrEmpty(d.Sn))
-                .Select(d => d.Sn!)
-                .ToList();
-            var returnedSns = (await _viewModel.GetReturnedSourceSnsAsync(saleSns)).ToHashSet();
-            foreach (var d in _currentDetails)
-                d.HasReturned = returnedSns.Contains(d.Sn ?? "");
+            var queryVersion = ++_returnedQueryVersion;
+            var rangeStart = dtStart.SelectedDate;
+            var rangeEnd = dtEnd.SelectedDate;
+            _ = Dispatcher.InvokeAsync(async () =>
+            {
+                // ODBC 的 async 是假异步（同步跑在调用线程上），必须用 Task.Run 甩到线程池，
+                // 否则整个 SQL 会在 UI 线程上阻塞 1.8s，卡死渲染和输入
+                var returnedSns = (await System.Threading.Tasks.Task.Run(
+                    () => _viewModel.GetReturnedSourceSnsAsync(rangeStart, rangeEnd))).ToHashSet();
+                if (queryVersion != _returnedQueryVersion) return;
+                // 分块回填标记：每 100 行让出 UI 线程一次，避免数百行 INPC 绑定更新
+                // 在同一帧内执行造成输入卡顿
+                var pending = _currentDetails.Where(d => returnedSns.Contains(d.Sn ?? "") && !d.HasReturned).ToList();
+                foreach (var chunk in pending.Chunk(100))
+                {
+                    foreach (var d in chunk)
+                    {
+                        d.HasReturned = true;
+                    }
+                    await Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+                }
+            });
 
             dgDetails.ItemsSource = _currentDetails;
 
@@ -923,7 +961,7 @@ public partial class SellQueryControl : UserControl, ITabContent
 
         // 异步加载挂账数据
         var arrearList = new List<ArrearBillInfo>();
-        _ = LoadArrearDataForDialog(selectedBills, dg, txtTotalArrear, arrearList);
+        _ = LoadArrearDataForDialog(selectedBills, dg, txtTotalArrear, arrearList, chkAutoNote);
 
         btnOk.Click += async (_, _) =>
         {
@@ -945,6 +983,7 @@ public partial class SellQueryControl : UserControl, ITabContent
             };
 
             // 自动备注：勾选时组装备注文本，目标单为待做账单据中单据日期最晚的一张
+            // 格式：02.24~02.26账清：12.09微信140（无年份、无空格、无括号）
             string? noteSn = null;
             string? noteText = null;
             if (chkAutoNote.IsChecked == true)
@@ -952,11 +991,11 @@ public partial class SellQueryControl : UserControl, ITabContent
                 var withDate = arrearList.Where(a => a.Datetime.HasValue).ToList();
                 if (withDate.Count > 0)
                 {
-                    var minDate = withDate.Min(a => a.Datetime)!.Value.ToString("yyyy-MM-dd");
-                    var maxDate = withDate.Max(a => a.Datetime)!.Value.ToString("yyyy-MM-dd");
-                    var payDate = (dpPayDate.SelectedDate ?? DateTime.Today).ToString("yyyy-MM-dd");
+                    var minDate = withDate.Min(a => a.Datetime)!.Value.ToString("MM.dd");
+                    var maxDate = withDate.Max(a => a.Datetime)!.Value.ToString("MM.dd");
+                    var payDate = (dpPayDate.SelectedDate ?? DateTime.Today).ToString("MM.dd");
                     var totalText = totalArrear.ToString("0.##");
-                    noteText = $"（{minDate}~{maxDate}）账清：{payDate} {methodNames[payMethod!]} {totalText}";
+                    noteText = $"{minDate}~{maxDate}账清：{payDate}{methodNames[payMethod!]}{totalText}";
                     noteSn = withDate.OrderByDescending(a => a.Datetime).First().Sn;
                 }
             }
@@ -1001,7 +1040,8 @@ public partial class SellQueryControl : UserControl, ITabContent
     }
 
     private async System.Threading.Tasks.Task LoadArrearDataForDialog(
-        List<SellBillItem> selectedBills, DataGrid dg, TextBlock txtTotalArrear, List<ArrearBillInfo> arrearList)
+        List<SellBillItem> selectedBills, DataGrid dg, TextBlock txtTotalArrear, List<ArrearBillInfo> arrearList,
+        System.Windows.Controls.CheckBox chkAutoNote)
     {
         try
         {
@@ -1024,6 +1064,8 @@ public partial class SellQueryControl : UserControl, ITabContent
             {
                 dg.ItemsSource = displayList;
                 txtTotalArrear.Text = $"¥{arrearList.Sum(a => a.Arrear):N2}";
+                // 自动备注默认值：只有一张做账单据时不勾选，多张才勾选
+                chkAutoNote.IsChecked = arrearList.Count > 1;
             });
         }
         catch (Exception ex)
@@ -1347,8 +1389,14 @@ public class SellQueryDetailItem : System.ComponentModel.INotifyPropertyChanged
     public string? Client { get; set; }
     public string? Worker { get; set; }
 
-    /// <summary>该明细所属销售单已发生过退货（仅普通销售单有意义，双击编辑拦截用）</summary>
-    public bool HasReturned { get; set; }
+    private bool _hasReturned;
+    /// <summary>该明细所属销售单已发生过退货（仅普通销售单有意义，双击编辑拦截用）。
+    /// 退货反查为后台异步回填，INPC 通知界面刷新标记</summary>
+    public bool HasReturned
+    {
+        get => _hasReturned;
+        set { if (_hasReturned != value) { _hasReturned = value; OnPropertyChanged(nameof(HasReturned)); } }
+    }
 
     private bool _isSelected;
     public bool IsSelected

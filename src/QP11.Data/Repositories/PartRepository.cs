@@ -442,9 +442,13 @@ public class PartRepository : IPartRepository
                                .ToList() ?? new List<string>();
         if (codeList.Count == 0) return new List<PartStockDisplay>();
 
-        using var db = await CreateConnectionAsync();
-        // 列与 GetStockListAdvancedAsync 完全一致
-        const string selectColumns = @"SELECT part_data.partid AS PartId, part_data.partno AS PartNo, part_data.name AS Name, part_data.cartype AS CarType,
+        // ODBC 的 async 是假异步（同步跑在调用线程上），整段甩到线程池执行，
+        // 否则多编码查询时（数秒级）UI 线程被阻塞，表现为程序"卡死"
+        return await System.Threading.Tasks.Task.Run(async () =>
+        {
+            using var db = await CreateConnectionAsync();
+            // 列与 GetStockListAdvancedAsync 完全一致
+            const string selectColumns = @"SELECT part_data.partid AS PartId, part_data.partno AS PartNo, part_data.name AS Name, part_data.cartype AS CarType,
                     part_data.carname AS CarName, part_stock.place AS Place, part_data.unit AS Unit, part_data.[class] AS Class,
                     part_data.area AS Area, part_data.inprice AS InPrice, part_stock.amount AS Amount,
                     part_stock.lsprice AS LsPrice, part_stock.pfprice AS PfPrice, part_stock.sell_use AS SellUse,
@@ -453,48 +457,64 @@ public class PartRepository : IPartRepository
                     part_data.part_cclb AS PartCclb, part_data.name_py AS NamePy, part_data.cartype_py AS CartypePy,
                     part_data.part_bzq AS PartBzq, part_data.part_bzrq AS PartBzrq";
 
-        var allResults = new List<PartStockDisplay>();
-        const int batchSize = 500;
-        for (int i = 0; i < codeList.Count; i += batchSize)
-        {
-            var batch = codeList.Skip(i).Take(batchSize).ToList();
-            // 绑定表存在时每个编码同时匹配工厂内部编号（OR 组合，输入 NI-6-035 可查出绑定的 NI-8-063）
             var factoryNoAvailable = await FactoryNoTableExistsAsync(db);
-            // 动态构建 OR LIKE 条件，每个编码一个参数化 LIKE，避免 SQL 注入
-            var parameters = new DynamicParameters();
-            var likeClauses = new StringBuilder();
-            for (int j = 0; j < batch.Count; j++)
+            var allResults = new List<PartStockDisplay>();
+            const int batchSize = 500;
+            for (int i = 0; i < codeList.Count; i += batchSize)
             {
-                if (j > 0) likeClauses.Append(" OR ");
-                likeClauses.Append($"part_data.partno LIKE @Code{j}");
+                var batch = codeList.Skip(i).Take(batchSize).ToList();
+                // 动态构建 OR LIKE 条件，每个编码一个参数化 LIKE，避免 SQL 注入
+                var parameters = new DynamicParameters();
+                var likeClauses = new StringBuilder();
+                for (int j = 0; j < batch.Count; j++)
+                {
+                    if (j > 0) likeClauses.Append(" OR ");
+                    likeClauses.Append($"part_data.partno LIKE @Code{j}");
+                    parameters.Add($"Code{j}", $"%{batch[j]}%");
+                }
+                // 工厂内部编号匹配两步化：先在小表 part_factory_no 上把所有编码 LIKE 一遍取出
+                // 匹配 partid，主查询只加一个 IN (列表)。不要按编码生成 N 个
+                // "partid IN (SELECT ...)" 子查询 OR 串联——SQL 2000 会逐行执行子查询，
+                // 实测 20 编码 6.5s；两步化后 386ms（语义等价，输入 NI-6-035 仍可查出绑定的 NI-8-063）
                 if (factoryNoAvailable)
-                    likeClauses.Append($" OR part_data.partid IN (SELECT partid FROM part_factory_no WHERE factory_no LIKE @Code{j})");
-                parameters.Add($"Code{j}", $"%{batch[j]}%");
-            }
-            // 子查询先取 partid（轻量排序），外层 JOIN 取全列；TOP 999999999 满足 SQL Server 2000 子查询 ORDER BY 必须配 TOP（坑 #5）
-            // includeNoStockParts=true（配件选择窗口）：part_data 为主表 LEFT JOIN，未入库的新配件也可查到；
-            // 默认保持 part_stock 驱动 INNER JOIN（销售开单多条件查询行为不变）
-            var fromClause = includeNoStockParts
-                ? $@"FROM (SELECT TOP 999999999 part_data.partid, part_data.partno FROM part_data
+                {
+                    var fnClauses = new StringBuilder();
+                    for (int j = 0; j < batch.Count; j++)
+                    {
+                        if (j > 0) fnClauses.Append(" OR ");
+                        fnClauses.Append($"factory_no LIKE @Code{j}");
+                    }
+                    var fnIds = (await db.QueryAsync<long>(
+                        $"SELECT DISTINCT CAST(partid AS bigint) AS partid FROM part_factory_no WHERE {fnClauses}", parameters))
+                        .ToList();
+                    if (fnIds.Count > 0)
+                        likeClauses.Append($" OR part_data.partid IN ({string.Join(",", fnIds)})");
+                }
+                // 子查询先取 partid（轻量排序），外层 JOIN 取全列；TOP 999999999 满足 SQL Server 2000 子查询 ORDER BY 必须配 TOP（坑 #5）
+                // includeNoStockParts=true（配件选择窗口）：part_data 为主表 LEFT JOIN，未入库的新配件也可查到；
+                // 默认保持 part_stock 驱动 INNER JOIN（销售开单多条件查询行为不变）
+                var fromClause = includeNoStockParts
+                    ? $@"FROM (SELECT TOP 999999999 part_data.partid, part_data.partno FROM part_data
                           LEFT JOIN part_stock ON part_stock.partid = part_data.partid
                           WHERE ISNULL(part_data.DEL, '0') = '0' AND ({likeClauses})
                           ORDER BY part_data.partno ASC) AS t
                     INNER JOIN part_data ON part_data.partid = t.partid
                     LEFT JOIN part_stock ON part_stock.partid = t.partid"
-                : $@"FROM (SELECT TOP 999999999 part_stock.partid, part_data.partno FROM part_stock
+                    : $@"FROM (SELECT TOP 999999999 part_stock.partid, part_data.partno FROM part_stock
                           LEFT JOIN part_data ON part_data.partid = part_stock.partid
                           WHERE ISNULL(part_data.DEL, '0') = '0' AND ({likeClauses})
                           ORDER BY part_data.partno ASC) AS t
                     INNER JOIN part_data ON part_data.partid = t.partid
                     INNER JOIN part_stock ON part_stock.partid = t.partid";
-            var sql = $@"{selectColumns}
+                var sql = $@"{selectColumns}
                     {fromClause}";
-            var batchResult = await db.QueryAsync<PartStockDisplay>(sql, parameters);
-            allResults.AddRange(batchResult);
-        }
-        // 合并后按编号升序排序
-        allResults.Sort((a, b) => string.CompareOrdinal(a.PartNo, b.PartNo));
-        return allResults;
+                var batchResult = await db.QueryAsync<PartStockDisplay>(sql, parameters);
+                allResults.AddRange(batchResult);
+            }
+            // 合并后按编号升序排序
+            allResults.Sort((a, b) => string.CompareOrdinal(a.PartNo, b.PartNo));
+            return allResults;
+        });
     }
 
     /// <summary>判断字符串是否为纯ASCII字符（拼音/编号搜索意图）</summary>

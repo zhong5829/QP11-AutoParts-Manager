@@ -57,7 +57,7 @@
                           ScrollViewer.ScrollChanged="DgParts_ScrollChanged"
                           VirtualizingPanel.IsVirtualizing="True">
                     <DataGrid.Columns>
-                        <DataGridTextColumn Header="库存" Width="40" Binding="{Binding StockAmount}"/>
+                        <DataGridTextColumn Header="绑定数" Width="45" Binding="{Binding BindCount}"/>
                         <DataGridTextColumn Header="编号" Width="100" Binding="{Binding Partno}"/>
                         <DataGridTextColumn Header="名称" Width="*" Binding="{Binding Name}"/>
                         <DataGridTextColumn Header="车型" Width="80" Binding="{Binding Cartype}"/>

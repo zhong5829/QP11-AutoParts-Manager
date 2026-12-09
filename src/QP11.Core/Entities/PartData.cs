@@ -117,6 +117,12 @@ public class PartData
     public long? StockAmount { get; set; }
 
     /// <summary>
+    /// 绑定的工厂内部编号数量（非数据库字段，绑定窗口填充；null 显示为空）
+    /// </summary>
+    [NotMapped]
+    public long? BindCount { get; set; }
+
+    /// <summary>
     /// 库存预警下限（非数据库字段，由 part_stock.warning 填充）
     /// </summary>
     [NotMapped]
