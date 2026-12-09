@@ -90,6 +90,18 @@ public partial class SellEditDialog : Window
 
         txtClient.TextChanged += TxtClient_TextChanged;
 
+        // ESC 关闭：btnCancel 不用 IsCancel（AccessKeyManager 的 ESC→IsCancel 会在
+        // 详情窗口 Close 后焦点回到本窗口时被误触发，连关两个窗口），
+        // 改为窗口级显式处理，行为与 IsCancel 等效
+        PreviewKeyDown += (s, e) =>
+        {
+            if (e.Key == Key.Escape)
+            {
+                e.Handled = true;
+                Close();
+            }
+        };
+
         Loaded += SellEditDialog_Loaded;
     }
 
@@ -481,6 +493,12 @@ public partial class SellEditDialog : Window
         }
     }
 
+    /// <summary>取消按钮：与原 IsCancel 行为一致，关闭窗口返回取消结果</summary>
+    private void BtnCancel_Click(object sender, RoutedEventArgs e)
+    {
+        DialogResult = false;
+    }
+
     /// <summary>双击销售历史行 → 查看整张销售单</summary>
     private void DgSellHistory_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
@@ -492,7 +510,8 @@ public partial class SellEditDialog : Window
 
         var win = new OrderDetailWindow(sn, OrderType.Sell);
         win.Owner = this;
-        win.Show();
+        // 模态打开：ESC 一次只关详情窗口，回到配件历史界面再按 ESC 才关闭（分次退出）
+        win.ShowDialog();
     }
 
     /// <summary>双击采购历史行 → 查看整张采购单</summary>
@@ -508,7 +527,8 @@ public partial class SellEditDialog : Window
         // 详情窗口内修改供应商后，立即刷新进货历史列表的供应商名称
         win.SupplierChanged += () => { if (IsLoaded) LoadBuyHistoryAsync(); };
         win.Owner = this;
-        win.Show();
+        // 模态打开：ESC 一次只关详情窗口，回到配件历史界面再按 ESC 才关闭（分次退出）
+        win.ShowDialog();
     }
 
     public void SetEditValues(decimal amount, decimal price, decimal billPrice, string? carMark, string? cartype, string? memo = "")

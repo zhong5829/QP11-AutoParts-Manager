@@ -301,18 +301,9 @@ public class PartRepository : IPartRepository
         if (!string.IsNullOrEmpty(partNo))
         {
             var (op, value) = BuildQueryExpression(queryMode, partNo);
-            // 编号框：只搜partno字段，不跨字段搜索
-            if (IsPureAscii(partNo))
-            {
-                var pyValue = BuildQueryValue(queryMode, partNo.ToLowerInvariant());
-                innerWhere += $" AND (part_data.partno {op} @PartNoKw)";
-                parameters.Add("PartNoKw", value);
-            }
-            else
-            {
-                innerWhere += $" AND (part_data.partno {op} @PartNoKw)";
-                parameters.Add("PartNoKw", value);
-            }
+            parameters.Add("PartNoKw", value);
+            // 编号框：只搜partno字段，不跨字段搜索；绑定表存在时同时匹配工厂内部编号
+            innerWhere += $" AND {await BuildPartNoConditionAsync(db, op)}";
         }
 
         if (!string.IsNullOrEmpty(partName))
@@ -467,6 +458,8 @@ public class PartRepository : IPartRepository
         for (int i = 0; i < codeList.Count; i += batchSize)
         {
             var batch = codeList.Skip(i).Take(batchSize).ToList();
+            // 绑定表存在时每个编码同时匹配工厂内部编号（OR 组合，输入 NI-6-035 可查出绑定的 NI-8-063）
+            var factoryNoAvailable = await FactoryNoTableExistsAsync(db);
             // 动态构建 OR LIKE 条件，每个编码一个参数化 LIKE，避免 SQL 注入
             var parameters = new DynamicParameters();
             var likeClauses = new StringBuilder();
@@ -474,6 +467,8 @@ public class PartRepository : IPartRepository
             {
                 if (j > 0) likeClauses.Append(" OR ");
                 likeClauses.Append($"part_data.partno LIKE @Code{j}");
+                if (factoryNoAvailable)
+                    likeClauses.Append($" OR part_data.partid IN (SELECT partid FROM part_factory_no WHERE factory_no LIKE @Code{j})");
                 parameters.Add($"Code{j}", $"%{batch[j]}%");
             }
             // 子查询先取 partid（轻量排序），外层 JOIN 取全列；TOP 999999999 满足 SQL Server 2000 子查询 ORDER BY 必须配 TOP（坑 #5）
@@ -530,6 +525,33 @@ public class PartRepository : IPartRepository
             2 => ("LIKE", "%" + fieldValue),
             _ => ("LIKE", "%" + fieldValue + "%")
         };
+    }
+
+    /// <summary>part_factory_no 表存在性缓存（确认存在后进程内不再重复检测；未确认时每次查 sysobjects，
+    /// 避免启动建表尚未完成时缓存 false 导致永久跳过内部编号匹配）</summary>
+    private static bool _factoryNoTableConfirmed;
+
+    /// <summary>检测工厂内部编号绑定表是否存在（不存在时编号查询退回仅匹配 partno 的旧行为）</summary>
+    private static async Task<bool> FactoryNoTableExistsAsync(System.Data.Common.DbConnection db)
+    {
+        if (_factoryNoTableConfirmed) return true;
+        var exists = await db.ExecuteScalarAsync<int>(
+            "SELECT COUNT(1) FROM sysobjects WHERE name = 'part_factory_no' AND xtype = 'U'");
+        if (exists > 0) _factoryNoTableConfirmed = true;
+        return _factoryNoTableConfirmed;
+    }
+
+    /// <summary>
+    /// 构建编号匹配条件：partno 按样式匹配，绑定表存在时同时匹配工厂内部编号
+    /// （part_factory_no.factory_no 同样式 OR 组合，参数复用 @PartNoKw）。
+    /// 输入 NI-6-035 可查出绑定的 NI-8-063；前缀/包含输入（如 NI-）两类编号并行匹配互不覆盖。
+    /// </summary>
+    private static async Task<string> BuildPartNoConditionAsync(System.Data.Common.DbConnection db, string op)
+    {
+        if (!await FactoryNoTableExistsAsync(db))
+            return $"(part_data.partno {op} @PartNoKw)";
+        return $"(part_data.partno {op} @PartNoKw " +
+               $"OR part_data.partid IN (SELECT partid FROM part_factory_no WHERE factory_no {op} @PartNoKw))";
     }
 
     private static object BuildQueryValue(int queryMode, string fieldValue)
@@ -693,6 +715,23 @@ public class PartRepository : IPartRepository
             $"SELECT {PartColumns} FROM part_data WHERE partid IN @Ids",
             new { Ids = idList });
         return result.ToDictionary(p => p.Partid);
+    }
+
+    /// <summary>
+    /// 全部库存数量映射（partid → 多仓位库存合计；编号绑定窗口库存列用）。
+    /// 同一配件在 part_stock 可能有多行（不同仓位），累加为总库存。
+    /// </summary>
+    public async Task<Dictionary<long, long>> GetStockAmountMapAsync()
+    {
+        using var db = await CreateConnectionAsync();
+        var rows = await db.QueryAsync<PartStock>(
+            "SELECT partid, amount FROM part_stock WHERE amount IS NOT NULL");
+        var map = new Dictionary<long, long>();
+        foreach (var r in rows)
+        {
+            map[r.Partid] = map.TryGetValue(r.Partid, out var v) ? v + (r.Amount ?? 0) : (r.Amount ?? 0);
+        }
+        return map;
     }
 
     // IRepository<PartData> 显式实现

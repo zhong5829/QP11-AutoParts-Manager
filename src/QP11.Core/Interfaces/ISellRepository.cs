@@ -31,6 +31,7 @@ public interface ISellRepository : IRepository<BillSell>
     Task<IEnumerable<dynamic>> GetTodayPartsRankingAsync(DateTime today, int top = 0);
     Task<IEnumerable<ArrearBillInfo>> GetArrearBillsAsync(IEnumerable<string> sns);
     Task<IEnumerable<ArrearBillInfo>> GetArrearBillsAllAsync(IEnumerable<string> sns);
-    Task<int> BatchSettleArrearAsync(IEnumerable<string> sns, string payMethod);
+    /// <summary>一键做账：挂账转已收款；noteSn/noteText 非空时同事务内向目标单备注追加做账信息</summary>
+    Task<int> BatchSettleArrearAsync(IEnumerable<string> sns, string payMethod, string? noteSn = null, string? noteText = null);
     Task<(IEnumerable<dynamic> Data, int Total)> GetPagedOrdersAsync(DateTime? start, DateTime? end, string? client, int page, int pageSize);
 }

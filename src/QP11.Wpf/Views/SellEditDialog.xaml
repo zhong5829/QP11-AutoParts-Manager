@@ -188,7 +188,7 @@
             <Button x:Name="btnOk" Content="确认(_O)" Width="90" Height="30" Margin="4,0"
                     IsDefault="True" Click="BtnOk_Click"/>
             <Button x:Name="btnCancel" Content="取消(_C)" Width="90" Height="30" Margin="4,0"
-                    IsCancel="True"/>
+                    Click="BtnCancel_Click"/>
             <Button x:Name="btnHistory" Content="历史售价" Width="90" Height="30" Margin="4,0"
                     Click="BtnHistory_Click"/>
         </StackPanel>

@@ -281,7 +281,14 @@ public partial class OrderDetailWindow : Window
 
     protected override void OnKeyDown(KeyEventArgs e)
     {
-        if (e.Key == Key.Escape) Close();
+        if (e.Key == Key.Escape)
+        {
+            // 标记已处理并跳过基类：Close() 后焦点回到 Owner，若继续走基类，
+            // AccessKeyManager 会在 Owner 上找 IsCancel 按钮触发，导致 ESC 连关两个窗口
+            e.Handled = true;
+            Close();
+            return;
+        }
         base.OnKeyDown(e);
     }
 }

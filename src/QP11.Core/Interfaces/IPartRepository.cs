@@ -33,6 +33,8 @@ public interface IPartRepository : IRepository<PartData>
     Task<long> GetOrCreateWasteStockAsync(long originalPartId, int quantity, IDbTransaction? transaction = null, IDbConnection? conn = null);
     Task DecreaseWasteStockAsync(long originalPartId, int quantity, IDbTransaction? transaction = null, IDbConnection? conn = null);
     Task<Dictionary<long, PartData>> GetByIdsAsync(IEnumerable<long> partIds);
+    /// <summary>全部库存数量映射（partid → 多仓位库存合计；编号绑定窗口库存列用）</summary>
+    Task<Dictionary<long, long>> GetStockAmountMapAsync();
     Task<IEnumerable<StockAlertItem>> GetStockAlertItemsAsync();
     Task<int> UpdateWarningAsync(long partId, decimal warning);
     Task<List<PinyinFixRow>> GetMissingPinyinAsync();

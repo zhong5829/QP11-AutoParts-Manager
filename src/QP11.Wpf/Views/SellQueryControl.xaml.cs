@@ -841,12 +841,12 @@ public partial class SellQueryControl : UserControl, ITabContent
             return;
         }
 
-        // 弹出做账对话框
+        // 弹出做账对话框（高度随内容自适应，避免新增行后按钮被挤出窗口底边）
         var dlg = new Window
         {
             Title = "一键做账",
             Width = 480,
-            Height = 420,
+            SizeToContent = SizeToContent.Height,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Owner = Window.GetWindow(this),
             ResizeMode = ResizeMode.NoResize
@@ -865,7 +865,8 @@ public partial class SellQueryControl : UserControl, ITabContent
 
         var rbCash = new RadioButton { Content = "现金", Tag = "cash", Margin = new Thickness(0, 0, 10, 0), GroupName = "PayMethod" };
         var rbWeixin = new RadioButton { Content = "微信", Tag = "weixin", Margin = new Thickness(0, 0, 10, 0), IsChecked = true, GroupName = "PayMethod" };
-        var rbAlipay = new RadioButton { Content = "支付宝", Tag = "zhifubao", Margin = new Thickness(0, 0, 10, 0), GroupName = "PayMethod" };
+        // DP微信：仅显示文案变更，Tag 仍为 zhifubao（bill_sell.zhifubao 字段，历史数据口径不变）
+        var rbAlipay = new RadioButton { Content = "DP微信", Tag = "zhifubao", Margin = new Thickness(0, 0, 10, 0), GroupName = "PayMethod" };
         var rbBank = new RadioButton { Content = "银行卡", Tag = "checks", GroupName = "PayMethod" };
 
         payPanel.Children.Add(rbCash);
@@ -873,6 +874,16 @@ public partial class SellQueryControl : UserControl, ITabContent
         payPanel.Children.Add(rbAlipay);
         payPanel.Children.Add(rbBank);
         mainPanel.Children.Add(payPanel);
+
+        // 收款时间（默认当天，可改）+ 自动备注勾选（默认勾选）
+        var notePanel = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 8) };
+        notePanel.Children.Add(new TextBlock { Text = "收款时间:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) });
+        var dpPayDate = new DatePicker { SelectedDate = DateTime.Today, Width = 130, VerticalAlignment = VerticalAlignment.Center };
+        notePanel.Children.Add(dpPayDate);
+        notePanel.Children.Add(new TextBlock { Text = "（用于自动备注）", VerticalAlignment = VerticalAlignment.Center, Foreground = Brushes.Gray, Margin = new Thickness(4, 0, 12, 0) });
+        var chkAutoNote = new CheckBox { Content = "自动备注", IsChecked = true, VerticalAlignment = VerticalAlignment.Center };
+        notePanel.Children.Add(chkAutoNote);
+        mainPanel.Children.Add(notePanel);
 
         // 单据列表
         mainPanel.Children.Add(new TextBlock { Text = "── 待做账单据 ──", Margin = new Thickness(0, 4, 0, 4), Foreground = Brushes.Gray });
@@ -930,15 +941,35 @@ public partial class SellQueryControl : UserControl, ITabContent
             var totalArrear = arrearList.Sum(a => a.Arrear);
             var methodNames = new Dictionary<string, string>
             {
-                { "cash", "现金" }, { "weixin", "微信" }, { "zhifubao", "支付宝" }, { "checks", "银行卡" }
+                { "cash", "现金" }, { "weixin", "微信" }, { "zhifubao", "DP微信" }, { "checks", "银行卡" }
             };
+
+            // 自动备注：勾选时组装备注文本，目标单为待做账单据中单据日期最晚的一张
+            string? noteSn = null;
+            string? noteText = null;
+            if (chkAutoNote.IsChecked == true)
+            {
+                var withDate = arrearList.Where(a => a.Datetime.HasValue).ToList();
+                if (withDate.Count > 0)
+                {
+                    var minDate = withDate.Min(a => a.Datetime)!.Value.ToString("yyyy-MM-dd");
+                    var maxDate = withDate.Max(a => a.Datetime)!.Value.ToString("yyyy-MM-dd");
+                    var payDate = (dpPayDate.SelectedDate ?? DateTime.Today).ToString("yyyy-MM-dd");
+                    var totalText = totalArrear.ToString("0.##");
+                    noteText = $"（{minDate}~{maxDate}）账清：{payDate} {methodNames[payMethod!]} {totalText}";
+                    noteSn = withDate.OrderByDescending(a => a.Datetime).First().Sn;
+                }
+            }
+
             var msg = $"确定将以下 {arrearList.Count} 张单据的挂账金额转为 [{methodNames[payMethod!]}] 收款吗？\n\n总金额: ¥{totalArrear:N2}";
+            if (chkAutoNote.IsChecked == true && noteSn != null)
+                msg += $"\n\n将在单据 {noteSn} 备注栏自动追加：{noteText}";
             if (MessageBox.Show(msg, "确认做账", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
 
             try
             {
                 var sns = arrearList.Select(a => a.Sn!);
-                var rows = await _viewModel.BatchSettleArrearAsync(sns, payMethod!);
+                var rows = await _viewModel.BatchSettleArrearAsync(sns, payMethod!, noteSn, noteText);
                 MessageBox.Show($"做账成功！共处理 {rows} 张单据，金额 ¥{totalArrear:N2}", "提示");
                 dlg.DialogResult = true;
                 dlg.Close();
@@ -951,6 +982,21 @@ public partial class SellQueryControl : UserControl, ITabContent
         };
 
         btnCancel.Click += (_, _) => { dlg.DialogResult = false; dlg.Close(); };
+
+        // 打开后光标自动聚焦收款日期文本框最前面（DatePicker 内部 PART_TextBox）
+        dlg.Loaded += (_, _) =>
+        {
+            dlg.Dispatcher.BeginInvoke(() =>
+            {
+                dpPayDate.Focus();
+                if (dpPayDate.Template.FindName("PART_TextBox", dpPayDate) is System.Windows.Controls.TextBox tb)
+                {
+                    tb.Focus();
+                    tb.CaretIndex = 0;
+                }
+            }, System.Windows.Threading.DispatcherPriority.Input);
+        };
+
         dlg.ShowDialog();
     }
 

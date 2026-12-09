@@ -31,6 +31,11 @@ public partial class PartFactoryNoWindow : Window
     private int _loadedCount;
     private bool _loadingMore;
 
+    /// <summary>配件档案仓位快照（partid → part_data.place）。
+    /// 多条件查询返回的 Place 来自库存表，无库存行的配件仓位为空会漏过废品仓过滤，
+    /// 故统一以档案仓位兜底判断。</summary>
+    private Dictionary<long, string?> _origPlaceMap = new();
+
     public PartFactoryNoWindow()
     {
         InitializeComponent();
@@ -48,6 +53,15 @@ public partial class PartFactoryNoWindow : Window
         {
             var repo = App.ServiceProvider.GetRequiredService<Core.Interfaces.IPartRepository>();
             _allParts = (await repo.GetAllAsync()).ToList();
+            _origPlaceMap = _allParts.ToDictionary(p => p.Partid, p => p.Place);
+
+            // 填充库存列（part_stock 多仓位行累加）
+            var stockMap = await repo.GetStockAmountMapAsync();
+            foreach (var p in _allParts)
+            {
+                if (stockMap.TryGetValue(p.Partid, out var amt))
+                    p.StockAmount = amt;
+            }
             txtStatus.Text = $"配件共 {_allParts.Count} 个";
         }
         catch (Exception ex)
@@ -77,7 +91,12 @@ public partial class PartFactoryNoWindow : Window
         var kwName = txtSearchName.Text?.Trim() ?? "";
         var kwType = txtSearchCartype.Text?.Trim() ?? "";
 
-        IEnumerable<PartData> source = _allParts.Where(p => !string.Equals(p.Place?.Trim(), "废品仓", StringComparison.Ordinal));
+        // 废品仓排除：显示行仓位（可能来自库存表）与档案仓位任一为废品仓即排除
+        bool IsWaste(PartData p) =>
+            string.Equals(p.Place?.Trim(), "废品仓", StringComparison.Ordinal)
+            || (_origPlaceMap.TryGetValue(p.Partid, out var op)
+                && string.Equals(op?.Trim(), "废品仓", StringComparison.Ordinal));
+        IEnumerable<PartData> source = _allParts.Where(p => !IsWaste(p));
         if (kwNo.Length > 0)
             source = source.Where(p => p.Partno?.IndexOf(kwNo, StringComparison.OrdinalIgnoreCase) >= 0);
         if (kwName.Length > 0)
@@ -118,12 +137,66 @@ public partial class PartFactoryNoWindow : Window
         }
     }
 
-    // ── 搜索交互：实时防抖 + 自动全选 + 左右方向键切换（与标签打印页一致） ──
+    // ── 搜索交互：三条件实时防抖查询 + 多条件查询弹窗 + 回车过滤 + 自动全选 + 左右方向键切换 ──
 
     private void TxtSearch_TextChanged(object sender, TextChangedEventArgs e)
     {
         _searchTimer.Stop();
         _searchTimer.Start();
+    }
+
+    /// <summary>
+    /// 多条件查询：弹窗输入多个配件编号（每行一个），按编号模糊匹配刷新配件列表
+    /// （与销售开单页/配件选择窗口的 BtnMultiCodeQuery_Click 行为一致）
+    /// </summary>
+    private async void BtnMultiCodeQuery_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new MultiCodeQueryDialog { Owner = this };
+        if (dlg.ShowDialog() != true) return;
+
+        try
+        {
+            var repo = App.ServiceProvider.GetRequiredService<Core.Interfaces.IPartRepository>();
+            var data = await repo.GetStockListByCodesAsync(dlg.Codes, includeNoStockParts: true);
+            _allParts = data.Select(p => new PartData
+            {
+                Partid = p.PartId,
+                Partno = p.PartNo,
+                Name = p.Name,
+                Cartype = p.CarType,
+                Carname = p.CarName,
+                Unit = p.Unit,
+                Place = p.Place,
+                Inprice = p.InPrice,
+                Lsprice = p.LsPrice,
+                Pfprice = p.PfPrice,
+                Memo = p.Memo,
+                StockAmount = p.Amount,
+                Isck = p.Isck,
+                StockWarning = p.Warning
+            }).ToList();
+
+            // 清空三条件，让多条件查询结果完整显示（三条件仍可在结果内继续回车过滤）
+            txtSearchPartNo.Text = "";
+            txtSearchName.Text = "";
+            txtSearchCartype.Text = "";
+            ApplyPartFilter();
+        }
+        catch (Exception ex)
+        {
+            Serilog.Log.Warning(ex, "多条件查询失败");
+            MessageBox.Show($"多条件查询失败: {ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    /// <summary>搜索框内回车 = 按当前三条件过滤</summary>
+    private void TxtSearch_Enter_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            ApplyPartFilter();
+        }
     }
 
     private void TxtSearch_GotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
@@ -238,8 +311,9 @@ public partial class PartFactoryNoWindow : Window
             }
 
             txtStatus.Text = $"已绑定内部编号 {factoryNo} → {_selectedPart.Partno}";
+            // 工厂名称保留不清空：连续给多个配件绑定同一工厂时无需重复选择，
+            // 切换配件也不清除，仅用户手动改名时才变更
             txtFactoryNo.Text = "";
-            cboFactoryName.ClearSelection();
             txtFactoryNo.Focus();
             await LoadBindingsAsync();
         }

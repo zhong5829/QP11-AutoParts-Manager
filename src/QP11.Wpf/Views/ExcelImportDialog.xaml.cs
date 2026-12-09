@@ -92,7 +92,7 @@ public partial class ExcelImportDialog : Window
         InitializeComponent();
         cmbMatchMode.Items.Add("按内部编号");
         cmbMatchMode.Items.Add("按原编号");
-        cmbMatchMode.SelectedIndex = 0;
+        cmbMatchMode.SelectedIndex = 1;   // 默认按原编号
         ShowLoading("正在加载配件数据...");
         _ = LoadPartsAsync();
     }

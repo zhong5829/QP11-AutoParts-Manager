@@ -282,16 +282,18 @@ public class SellRepository : ISellRepository
     public async Task<IEnumerable<ArrearBillInfo>> GetArrearBillsAllAsync(IEnumerable<string> sns)
     {
         using var db = await CreateConnectionAsync();
-        var sql = @"SELECT sn, ISNULL(arrear, 0) AS Arrear, client AS ClientId
+        var sql = @"SELECT sn, ISNULL(arrear, 0) AS Arrear, client AS ClientId, datetime AS Datetime
                     FROM bill_sell
                     WHERE sn IN @Sns AND ISNULL(flag, 0) <> -1";
         return await db.QueryAsync<ArrearBillInfo>(sql, new { Sns = sns });
     }
 
     /// <summary>
-    /// 一键做账：将指定单据的挂账金额转为已收款，同步更新付款方式字段
+    /// 一键做账：将指定单据的挂账金额转为已收款，同步更新付款方式字段。
+    /// noteSn/noteText 非空时在同一事务内向目标单备注追加做账信息
+    /// （原备注非空时以空格拼接，不覆盖原内容）
     /// </summary>
-    public async Task<int> BatchSettleArrearAsync(IEnumerable<string> sns, string payMethod)
+    public async Task<int> BatchSettleArrearAsync(IEnumerable<string> sns, string payMethod, string? noteSn = null, string? noteText = null)
     {
         var snList = sns.ToList();
         if (snList.Count == 0) return 0;
@@ -329,6 +331,18 @@ public class SellRepository : ISellRepository
                     CASE WHEN (flag=2 OR total<0) THEN ABS(arrear) ELSE arrear END, 0)
                 WHERE sn IN @Sns AND ABS(ISNULL(arrear, 0)) > 0.01 AND ISNULL(flag, 0) <> -1";
             var rows = await db.ExecuteAsync(updateSql, new { Sns = snList }, txn);
+
+            // 3. 自动备注：目标单原备注非空时空格拼接追加，空备注直接写入
+            if (!string.IsNullOrEmpty(noteSn) && !string.IsNullOrEmpty(noteText))
+            {
+                var noteSql = @"UPDATE bill_sell SET
+                    memo = CASE
+                        WHEN memo IS NULL OR RTRIM(memo) = '' THEN @Note
+                        ELSE RTRIM(memo) + ' ' + @Note
+                    END
+                    WHERE sn = @NoteSn";
+                await db.ExecuteAsync(noteSql, new { Note = noteText, NoteSn = noteSn }, txn);
+            }
 
             txn.Commit();
             return rows;

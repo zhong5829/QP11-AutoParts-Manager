@@ -85,11 +85,11 @@ public class SellQueryViewModel : BaseViewModel
     }
 
     /// <summary>
-    /// 批量做账
+    /// 批量做账（noteSn/noteText 非空时做账事务内自动备注目标单）
     /// </summary>
-    public async Task<int> BatchSettleArrearAsync(IEnumerable<string> sns, string payMethod)
+    public async Task<int> BatchSettleArrearAsync(IEnumerable<string> sns, string payMethod, string? noteSn = null, string? noteText = null)
     {
-        return await _sellRepo.BatchSettleArrearAsync(sns, payMethod);
+        return await _sellRepo.BatchSettleArrearAsync(sns, payMethod, noteSn, noteText);
     }
 
     /// <summary>

@@ -733,8 +733,8 @@ public partial class SellControl : UserControl, ITabContent
             panelQueryMode.Visibility = Visibility.Collapsed;
             // 切回开单模式时重置表单
             ClearBill();
-            // 异步刷新配件列表（不阻塞UI切换，同时确保库存数据是最新的）
-            _ = LoadPartList();
+            // 保留配件列表的查询结果：不再自动刷新，
+            // 否则 F3 往返会按空条件重新查询，覆盖之前的多条件查询等结果
         }
     }
 
@@ -1501,6 +1501,10 @@ public partial class SellControl : UserControl, ITabContent
                 dlg.ShowDialog();
 
                 ClearBill();
+                // 保存单据完成 = 一笔业务结束：重置配件查询状态（清条件框 + 恢复默认列表），
+                // 未勾选打印跳查询模式再 F3 回来、勾选打印停留开单模式，两种路径都是干净状态；
+                // 与 F3 纯往返"保留查询结果"的语义区分开
+                ResetPartQuery();
                 if (CloseOnSave)
                 {
                     // 由销售明细页打开的编辑Tab：通知打开方刷新后直接关闭本Tab
@@ -1636,17 +1640,28 @@ public partial class SellControl : UserControl, ITabContent
         return billData;
     }
 
-    private void ClearBill()
+    /// <summary>
+    /// 保存单据完成后重置配件查询状态：清空条件框并恢复默认配件列表。
+    /// 仅在业务完成（保存成功）时调用；F3 模式往返不清（保留用户查询结果）
+    /// </summary>
+    private void ResetPartQuery()
     {
-        _selectedBill = null;
-        _viewModel.IsEditMode = false;  // 重置编辑模式标志
-        _viewModel.EditSn = null;       // 重置编辑单号
-        _viewModel.Details.Clear();
-        // 清空条件查询区输入框
         txtPartNo.Text = "";
         txtPartName.Text = "";
         txtCartype.Text = "";
         txtClass.Text = "";
+        _ = LoadPartList();
+    }
+
+    private void ClearBill()
+    {
+        _selectedBill = null;
+        _viewModel.IsEditMode = false;  // 重置编辑模式标志
+        _viewModel.EditSn = null;       // 重置单号
+        _viewModel.Details.Clear();
+        // 注意：配件查询区的条件框（txtPartNo/txtPartName/txtCartype/txtClass）与查询结果
+        // 不在此处重置——它们是独立的搜索工具，模式切换/取消/保存后都应保留，
+        // 否则 F3 切换查询模式会丢失用户之前的查询条件与结果
         txtBillNo.Text = "";
         dtBillDate.SelectedDate = DateTime.Now;
         cboClient.ClearSelection();
