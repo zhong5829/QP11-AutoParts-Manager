@@ -1,4 +1,4 @@
-<UserControl x:Class="QP11.Wpf.Views.MonthlyFinanceControl"
+﻿<UserControl x:Class="QP11.Wpf.Views.MonthlyFinanceControl"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:local="clr-namespace:QP11.Wpf.Views">
@@ -54,7 +54,7 @@
                         </Style>
                     </DataGridTextColumn.ElementStyle>
                 </DataGridTextColumn>
-                <DataGridTextColumn Header="1月" Width="70" Binding="{Binding M1, StringFormat=N2}" IsReadOnly="True">
+                <DataGridTextColumn Header="1月" Width="70" Binding="{Binding M1}" IsReadOnly="True">
                     <DataGridTextColumn.ElementStyle>
                         <Style TargetType="TextBlock">
                             <Setter Property="HorizontalAlignment" Value="Right"/>
@@ -67,7 +67,7 @@
                         </Style>
                     </DataGridTextColumn.ElementStyle>
                 </DataGridTextColumn>
-                <DataGridTextColumn Header="2月" Width="70" Binding="{Binding M2, StringFormat=N2}" IsReadOnly="True">
+                <DataGridTextColumn Header="2月" Width="70" Binding="{Binding M2}" IsReadOnly="True">
                     <DataGridTextColumn.ElementStyle>
                         <Style TargetType="TextBlock">
                             <Setter Property="HorizontalAlignment" Value="Right"/>
@@ -80,7 +80,7 @@
                         </Style>
                     </DataGridTextColumn.ElementStyle>
                 </DataGridTextColumn>
-                <DataGridTextColumn Header="3月" Width="70" Binding="{Binding M3, StringFormat=N2}" IsReadOnly="True">
+                <DataGridTextColumn Header="3月" Width="70" Binding="{Binding M3}" IsReadOnly="True">
                     <DataGridTextColumn.ElementStyle>
                         <Style TargetType="TextBlock">
                             <Setter Property="HorizontalAlignment" Value="Right"/>
@@ -93,7 +93,7 @@
                         </Style>
                     </DataGridTextColumn.ElementStyle>
                 </DataGridTextColumn>
-                <DataGridTextColumn Header="4月" Width="70" Binding="{Binding M4, StringFormat=N2}" IsReadOnly="True">
+                <DataGridTextColumn Header="4月" Width="70" Binding="{Binding M4}" IsReadOnly="True">
                     <DataGridTextColumn.ElementStyle>
                         <Style TargetType="TextBlock">
                             <Setter Property="HorizontalAlignment" Value="Right"/>
@@ -106,7 +106,7 @@
                         </Style>
                     </DataGridTextColumn.ElementStyle>
                 </DataGridTextColumn>
-                <DataGridTextColumn Header="5月" Width="70" Binding="{Binding M5, StringFormat=N2}" IsReadOnly="True">
+                <DataGridTextColumn Header="5月" Width="70" Binding="{Binding M5}" IsReadOnly="True">
                     <DataGridTextColumn.ElementStyle>
                         <Style TargetType="TextBlock">
                             <Setter Property="HorizontalAlignment" Value="Right"/>
@@ -119,7 +119,7 @@
                         </Style>
                     </DataGridTextColumn.ElementStyle>
                 </DataGridTextColumn>
-                <DataGridTextColumn Header="6月" Width="70" Binding="{Binding M6, StringFormat=N2}" IsReadOnly="True">
+                <DataGridTextColumn Header="6月" Width="70" Binding="{Binding M6}" IsReadOnly="True">
                     <DataGridTextColumn.ElementStyle>
                         <Style TargetType="TextBlock">
                             <Setter Property="HorizontalAlignment" Value="Right"/>
@@ -132,7 +132,7 @@
                         </Style>
                     </DataGridTextColumn.ElementStyle>
                 </DataGridTextColumn>
-                <DataGridTextColumn Header="7月" Width="70" Binding="{Binding M7, StringFormat=N2}" IsReadOnly="True">
+                <DataGridTextColumn Header="7月" Width="70" Binding="{Binding M7}" IsReadOnly="True">
                     <DataGridTextColumn.ElementStyle>
                         <Style TargetType="TextBlock">
                             <Setter Property="HorizontalAlignment" Value="Right"/>
@@ -145,7 +145,7 @@
                         </Style>
                     </DataGridTextColumn.ElementStyle>
                 </DataGridTextColumn>
-                <DataGridTextColumn Header="8月" Width="70" Binding="{Binding M8, StringFormat=N2}" IsReadOnly="True">
+                <DataGridTextColumn Header="8月" Width="70" Binding="{Binding M8}" IsReadOnly="True">
                     <DataGridTextColumn.ElementStyle>
                         <Style TargetType="TextBlock">
                             <Setter Property="HorizontalAlignment" Value="Right"/>
@@ -158,7 +158,7 @@
                         </Style>
                     </DataGridTextColumn.ElementStyle>
                 </DataGridTextColumn>
-                <DataGridTextColumn Header="9月" Width="70" Binding="{Binding M9, StringFormat=N2}" IsReadOnly="True">
+                <DataGridTextColumn Header="9月" Width="70" Binding="{Binding M9}" IsReadOnly="True">
                     <DataGridTextColumn.ElementStyle>
                         <Style TargetType="TextBlock">
                             <Setter Property="HorizontalAlignment" Value="Right"/>
@@ -171,7 +171,7 @@
                         </Style>
                     </DataGridTextColumn.ElementStyle>
                 </DataGridTextColumn>
-                <DataGridTextColumn Header="10月" Width="70" Binding="{Binding M10, StringFormat=N2}" IsReadOnly="True">
+                <DataGridTextColumn Header="10月" Width="70" Binding="{Binding M10}" IsReadOnly="True">
                     <DataGridTextColumn.ElementStyle>
                         <Style TargetType="TextBlock">
                             <Setter Property="HorizontalAlignment" Value="Right"/>
@@ -184,7 +184,7 @@
                         </Style>
                     </DataGridTextColumn.ElementStyle>
                 </DataGridTextColumn>
-                <DataGridTextColumn Header="11月" Width="70" Binding="{Binding M11, StringFormat=N2}" IsReadOnly="True">
+                <DataGridTextColumn Header="11月" Width="70" Binding="{Binding M11}" IsReadOnly="True">
                     <DataGridTextColumn.ElementStyle>
                         <Style TargetType="TextBlock">
                             <Setter Property="HorizontalAlignment" Value="Right"/>
@@ -197,7 +197,7 @@
                         </Style>
                     </DataGridTextColumn.ElementStyle>
                 </DataGridTextColumn>
-                <DataGridTextColumn Header="12月" Width="70" Binding="{Binding M12, StringFormat=N2}" IsReadOnly="True">
+                <DataGridTextColumn Header="12月" Width="70" Binding="{Binding M12}" IsReadOnly="True">
                     <DataGridTextColumn.ElementStyle>
                         <Style TargetType="TextBlock">
                             <Setter Property="HorizontalAlignment" Value="Right"/>

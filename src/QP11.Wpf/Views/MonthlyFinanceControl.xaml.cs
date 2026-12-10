@@ -92,18 +92,20 @@ public partial class MonthlyFinanceControl : UserControl
             {
                 Cid = r.Cid,
                 Name = r.Name,
-                M1 = r.Months[0],
-                M2 = r.Months[1],
-                M3 = r.Months[2],
-                M4 = r.Months[3],
-                M5 = r.Months[4],
-                M6 = r.Months[5],
-                M7 = r.Months[6],
-                M8 = r.Months[7],
-                M9 = r.Months[8],
-                M10 = r.Months[9],
-                M11 = r.Months[10],
-                M12 = r.Months[11],
+                IsCurrentYear = _year == DateTime.Now.Year,
+                Months = r.Months,
+                M1 = CellText(r.Months[0], 1, _year),
+                M2 = CellText(r.Months[1], 2, _year),
+                M3 = CellText(r.Months[2], 3, _year),
+                M4 = CellText(r.Months[3], 4, _year),
+                M5 = CellText(r.Months[4], 5, _year),
+                M6 = CellText(r.Months[5], 6, _year),
+                M7 = CellText(r.Months[6], 7, _year),
+                M8 = CellText(r.Months[7], 8, _year),
+                M9 = CellText(r.Months[8], 9, _year),
+                M10 = CellText(r.Months[9], 10, _year),
+                M11 = CellText(r.Months[10], 11, _year),
+                M12 = CellText(r.Months[11], 12, _year),
                 Note = r.Note
             }).ToList();
             if (items.Count == 0)
@@ -191,6 +193,8 @@ public partial class MonthlyFinanceControl : UserControl
             // 没选月份单元格：默认整行全部非零月份
             months = Enumerable.Range(1, 12).Where(m => row.MonthVals[m - 1] != 0).ToList();
         }
+        // 复制排除当月：当前年的当月未结束（页面显示"待统计"），不进催账话术
+        months.RemoveAll(m => row.IsCurrentYear && m == DateTime.Now.Month);
         if (months.Count == 0)
         {
             MessageBox.Show($"{row.Name} 当前没有待收款月份（全部为 0）", "提示");
@@ -326,6 +330,13 @@ public partial class MonthlyFinanceControl : UserControl
     /// <summary>金额格式：整数不带小数（775），小数保留（775.5）</summary>
     private static string FormatAmt(decimal d) => d.ToString("0.##");
 
+    /// <summary>
+    /// 月份单元格显示文本：查询当前年的"当月"（未结束）显示"待统计"不计算，
+    /// 其他月份显示金额字符串
+    /// </summary>
+    private static string CellText(decimal value, int month, int year)
+        => year == DateTime.Now.Year && month == DateTime.Now.Month ? "待统计" : value.ToString("N2");
+
     /// <summary>从客户名称提取园区"区号+号"（"虹梅阁致24区6号"→(24,6)；"4区1号"→(4,1)；无"N区"返回 (null,null)）</summary>
     private static (int? Zone, int? Hao) ExtractZoneHao(string? name)
     {
@@ -379,6 +390,7 @@ public partial class MonthlyFinanceControl : UserControl
                 var row = dt.NewRow();
                 row["客户名称"] = it.Name ?? "";
                 row["合计"] = it.Total;
+                // 导出用显示文本（当前年的当月显示"待统计"，与页面一致）
                 row["1月"] = it.M1; row["2月"] = it.M2; row["3月"] = it.M3; row["4月"] = it.M4;
                 row["5月"] = it.M5; row["6月"] = it.M6; row["7月"] = it.M7; row["8月"] = it.M8;
                 row["9月"] = it.M9; row["10月"] = it.M10; row["11月"] = it.M11; row["12月"] = it.M12;
@@ -444,11 +456,15 @@ public partial class MonthlyFinanceControl : UserControl
     }
 }
 
-/// <summary>负数金额判断（月度列红色高亮触发用）：decimal &lt; 0 返回 true</summary>
+/// <summary>负数金额判断（月度列红色高亮触发用）：decimal &lt; 0，或字符串以 - 开头（M1~M12 显示文本）返回 true</summary>
 public class NegativeToBoolConverter : IValueConverter
 {
     public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
-        => value is decimal d && d < 0;
+    {
+        if (value is decimal d) return d < 0;
+        if (value is string s && s.StartsWith("-")) return true;
+        return false;
+    }
 
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture)
         => throw new NotSupportedException();
@@ -527,27 +543,38 @@ public static class ClipboardNative
     }
 }
 
-/// <summary>月结对账行（DataGrid 绑定用，合计为计算属性）</summary>
+/// <summary>月结对账行（DataGrid 绑定用）。M1~M12 为显示文本：当月（未结束）显示"待统计"，其他月为金额字符串。</summary>
 public class FinanceRowItem
 {
     public string? Cid { get; set; }
     public string? Name { get; set; }
-    public decimal M1 { get; set; }
-    public decimal M2 { get; set; }
-    public decimal M3 { get; set; }
-    public decimal M4 { get; set; }
-    public decimal M5 { get; set; }
-    public decimal M6 { get; set; }
-    public decimal M7 { get; set; }
-    public decimal M8 { get; set; }
-    public decimal M9 { get; set; }
-    public decimal M10 { get; set; }
-    public decimal M11 { get; set; }
-    public decimal M12 { get; set; }
+
+    /// <summary>每月显示文本（下标 0=1月；当月=未结束显示"待统计"）</summary>
+    public string M1 { get; set; } = "";
+    public string M2 { get; set; } = "";
+    public string M3 { get; set; } = "";
+    public string M4 { get; set; } = "";
+    public string M5 { get; set; } = "";
+    public string M6 { get; set; } = "";
+    public string M7 { get; set; } = "";
+    public string M8 { get; set; } = "";
+    public string M9 { get; set; } = "";
+    public string M10 { get; set; } = "";
+    public string M11 { get; set; } = "";
+    public string M12 { get; set; } = "";
     public string? Note { get; set; }
 
-    public decimal Total => M1 + M2 + M3 + M4 + M5 + M6 + M7 + M8 + M9 + M10 + M11 + M12;
+    /// <summary>查询年份是否为当前年（决定合计是否排除未结束的当月）</summary>
+    public bool IsCurrentYear { get; set; }
+
+    /// <summary>每月未做账金额（下标 0=1月，全 12 个月，复制催账用）</summary>
+    public decimal[] Months { get; set; } = new decimal[12];
+
+    /// <summary>合计：当前年时排除未结束的当月（"待统计"不计算），历史年 12 个月全算</summary>
+    public decimal Total => IsCurrentYear
+        ? Months.Take(Math.Max(0, DateTime.Now.Month - 1)).Sum()
+        : Months.Sum();
 
     /// <summary>月份金额数组（下标 0=1月，催账复制用）</summary>
-    public decimal[] MonthVals => new[] { M1, M2, M3, M4, M5, M6, M7, M8, M9, M10, M11, M12 };
+    public decimal[] MonthVals => Months;
 }
