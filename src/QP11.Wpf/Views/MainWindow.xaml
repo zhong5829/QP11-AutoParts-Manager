@@ -46,6 +46,7 @@
                 <MenuItem Header="运费账" Tag="28" Click="MenuGeneric_Click"/>
                 <Separator/>
                 <MenuItem Header="日结账" Tag="29" Click="MenuGeneric_Click"/>
+                <MenuItem Header="新版财务管理" Tag="49" Click="MenuGeneric_Click"/>
             </MenuItem>
             <MenuItem Header="业务查询(_Q)">
                 <MenuItem Header="计划明细" Tag="32" Click="MenuGeneric_Click"/>

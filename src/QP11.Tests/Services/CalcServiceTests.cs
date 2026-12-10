@@ -95,8 +95,8 @@ public class CalcServiceTests
     [Fact]
     public void ValidateDiscountRate_DelegatesToClient()
     {
-        var client = new ClientInfor { Level = "VIP" };
-        _sut.ValidateDiscountRate(client, 0.70m); // Should not throw
-        Assert.Throws<BusinessRuleException>(() => _sut.ValidateDiscountRate(client, 0.71m));
+        var client = new ClientInfor { Level = "散单" };
+        _sut.ValidateDiscountRate(client, 0.95m); // Should not throw
+        Assert.Throws<BusinessRuleException>(() => _sut.ValidateDiscountRate(client, 0.96m));
     }
 }

@@ -31,7 +31,13 @@
                 </DataGrid>
             </TabItem>
             <TabItem Header="TOP客户">
-                <DataGrid x:Name="dgClientRank" AutoGenerateColumns="False" CanUserAddRows="False">
+                <DockPanel>
+                    <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="2,4">
+                        <TextBlock Text="客户分类:" VerticalAlignment="Center"/>
+                        <ComboBox x:Name="cboClientCat" Width="90" Margin="6,0,0,0"
+                                  ToolTip="按客户分类筛选排行（如仅看虹梅客户对账，其他客户不混入）"/>
+                    </StackPanel>
+                    <DataGrid x:Name="dgClientRank" AutoGenerateColumns="False" CanUserAddRows="False">
                     <DataGrid.RowStyle>
                         <Style TargetType="DataGridRow">
                             <Style.Triggers>
@@ -50,6 +56,7 @@
                         <DataGridTextColumn Header="欠款" Width="120" Binding="{Binding Arrearage, StringFormat=c2}"/>
                     </DataGrid.Columns>
                 </DataGrid>
+                </DockPanel>
             </TabItem>
             <TabItem Header="业务员业绩">
                 <DataGrid x:Name="dgWorkerRank" AutoGenerateColumns="False" CanUserAddRows="False">

@@ -46,6 +46,31 @@ public class OleDbCompatConnection : DbConnection
     public override void Close() { _inner.Close(); _state = _inner.State; }
     public override void ChangeDatabase(string databaseName) => _inner.ChangeDatabase(databaseName);
 
+    /// <summary>
+    /// 判断是否为连接断开类错误（空闲连接被服务端终止后从池中复用会报
+    /// "服务器可能已终止连接"/"通讯链接失败"）。事务中不重试。
+    /// </summary>
+    internal static bool IsConnectionBroken(OleDbException ex)
+    {
+        var msg = ex.Message;
+        return msg.Contains("服务器可能已终止连接")
+            || msg.Contains("通讯链接失败")
+            || msg.Contains("Communication link failure", StringComparison.OrdinalIgnoreCase)
+            || msg.Contains("pre-login handshake", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// 断线恢复：关闭并重开内部连接（连接串不变，重新从池/网络建立物理连接）。
+    /// 仅在非事务状态下由命令执行层调用。
+    /// </summary>
+    internal void RecoverConnection()
+    {
+        try { if (_inner.State != ConnectionState.Closed) _inner.Close(); }
+        catch { /* 断开的连接关闭可能再抛错，忽略 */ }
+        _inner.Open();
+        _state = _inner.State;
+    }
+
     protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel)
     {
         var innerTxn = _inner.BeginTransaction(isolationLevel);
@@ -157,14 +182,31 @@ public class OleDbCompatCommand : DbCommand
             _inner.Transaction = connTxn;
     }
 
-    public override int ExecuteNonQuery() { PrepareCommand(); EnsureInnerTransaction(); return _inner.ExecuteNonQuery(); }
-    public override object? ExecuteScalar() { PrepareCommand(); EnsureInnerTransaction(); return _inner.ExecuteScalar(); }
+    /// <summary>连接断开时自动重连后执行（仅非事务状态；事务中让错误正常抛出由外层回滚）</summary>
+    private T ExecuteWithReconnect<T>(Func<T> action)
+    {
+        try
+        {
+            return action();
+        }
+        catch (OleDbException ex) when (OleDbCompatConnection.IsConnectionBroken(ex)
+            && _connection.ActiveInnerTransaction == null)
+        {
+            _connection.RecoverConnection();
+            PrepareCommand();
+            EnsureInnerTransaction();
+            return action();
+        }
+    }
+
+    public override int ExecuteNonQuery() { PrepareCommand(); EnsureInnerTransaction(); return ExecuteWithReconnect(() => _inner.ExecuteNonQuery()); }
+    public override object? ExecuteScalar() { PrepareCommand(); EnsureInnerTransaction(); return ExecuteWithReconnect(() => _inner.ExecuteScalar()!); }
 
     protected override DbDataReader ExecuteDbDataReader(CommandBehavior behavior)
     {
         PrepareCommand();
         EnsureInnerTransaction();
-        return _inner.ExecuteReader(behavior);
+        return ExecuteWithReconnect(() => (DbDataReader)_inner.ExecuteReader(behavior));
     }
 
     protected override DbParameter CreateDbParameter() => _inner.CreateParameter();

@@ -2,6 +2,7 @@ using System;
 using System.Windows;
 using Dapper;
 using Microsoft.Extensions.DependencyInjection;
+using QP11.Core.Constants;
 using QP11.Core.Entities;
 using QP11.Core.Interfaces;
 
@@ -21,6 +22,9 @@ public partial class ClientEditWindow : Window
         _editEntity = entity;
         _isEdit = entity != null;
 
+        // 客户分类下拉（复用 level 字段，原"等级"语义废弃）
+        cboLevel.ItemsSource = ClientCategory.All;
+
         if (_isEdit && entity != null)
         {
             txtCid.Text = entity.Cid;
@@ -30,7 +34,7 @@ public partial class ClientEditWindow : Window
             txtTel.Text = entity.Tel;
             txtMobile.Text = entity.Mobile;
             txtAddress.Text = entity.Address;
-            cboLevel.Text = entity.Level;
+            cboLevel.SelectedItem = string.IsNullOrWhiteSpace(entity.Level) ? null : entity.Level;
             txtCredit.Text = entity.Credit?.ToString() ?? "0";
             txtLinkman.Text = entity.Linkman;
             txtNote.Text = entity.Note;
@@ -72,6 +76,14 @@ public partial class ClientEditWindow : Window
             return;
         }
 
+        // 必须选择客户分类（新增/编辑都强制——编辑时清空分类会导致开单未分类提醒失效）
+        var category = cboLevel.SelectedItem as string;
+        if (string.IsNullOrEmpty(category))
+        {
+            MessageBox.Show("请选择客户分类（虹梅/月结/散单）", "提示");
+            return;
+        }
+
         var entity = new ClientInfor
         {
             Cid = txtCid.Text.Trim(),
@@ -79,7 +91,7 @@ public partial class ClientEditWindow : Window
             Tel = txtTel.Text.Trim(),
             Mobile = txtMobile.Text.Trim(),
             Address = txtAddress.Text.Trim(),
-            Level = cboLevel.Text,
+            Level = category,
             Credit = decimal.TryParse(txtCredit.Text, out var cr) ? cr : 0,
             Linkman = txtLinkman.Text.Trim(),
             Note = txtNote.Text.Trim(),

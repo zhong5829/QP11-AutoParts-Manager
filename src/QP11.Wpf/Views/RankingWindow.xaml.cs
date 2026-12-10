@@ -54,6 +54,8 @@ public partial class RankingWindow : Window
         dgWorkerRank.ItemsSource = WorkerRanks;
         dtStart.SelectedDate = DateTime.Now.AddMonths(-1);
         dtEnd.SelectedDate = DateTime.Now;
+        cboClientCat.ItemsSource = new[] { "全部", "虹梅", "月结", "散单", "未分类" };
+        cboClientCat.SelectedIndex = 0;
     }
 
     private async void BtnQuery_Click(object sender, RoutedEventArgs e)
@@ -85,8 +87,21 @@ public partial class RankingWindow : Window
             // 客户排行：显示全部客户（不再限定 TOP 50）
             // 性能优化：欠款不再用按行相关子查询（原 cid 列实际不存在于 arrearage 表），
             // 改为一次预聚合 + LEFT JOIN；欠款口径 = SUM(total - charge)，与 ArrearageRepository 统计一致
+            // 客户分类筛选（复用 client_infor.level 存虹梅/月结/散单）：指定分类走 INNER JOIN + 等值过滤，
+            // 未分类 = level 为空；全部则不过滤
+            var clientCat = cboClientCat.SelectedItem as string ?? "全部";
+            var clientCatJoin = clientCat == "全部" ? "LEFT" : "INNER";
+            var clientCatWhere = clientCat switch
+            {
+                "虹梅" or "月结" or "散单" => "WHERE ISNULL(c.level, '') = @Cat",
+                "未分类" => "WHERE ISNULL(c.level, '') = ''",
+                _ => ""
+            };
+            object clientCatParams = clientCat is "虹梅" or "月结" or "散单"
+                ? new { Start = start, End = end, Cat = clientCat }
+                : (object)new { Start = start, End = end };
             var clientData = (await db.QueryAsync<ClientRankItem>(
-                @"SELECT c.name AS ClientName,
+                $@"SELECT c.name AS ClientName,
                   b.OrderCount,
                   b.TotalMoney,
                   ISNULL(ag.Arrearage, 0) AS Arrearage
@@ -99,14 +114,15 @@ public partial class RankingWindow : Window
                       AND ISNULL(bs.flag, 0) <> -1
                       GROUP BY bs.client
                   ) b
-                  LEFT JOIN client_infor c ON b.client = c.cid
+                  {clientCatJoin} JOIN client_infor c ON b.client = c.cid
                   LEFT JOIN (
                       SELECT a.bid, SUM(ISNULL(a.total, 0) - ISNULL(a.charge, 0)) AS Arrearage
                       FROM arrearage a
                       GROUP BY a.bid
                   ) ag ON ag.bid = b.client
+                  {clientCatWhere}
                   ORDER BY b.OrderCount DESC",
-                new { Start = start, End = end })).ToList();
+                clientCatParams)).ToList();
             // 客户端按订单数降序兜底排序（确保展示顺序为订单数的从大到小，不依赖 SQL/DataGrid 排序行为）
             clientData = clientData.OrderByDescending(x => x.OrderCount).ToList();
             for (int i = 0; i < clientData.Count; i++) clientData[i].Rank = i + 1;

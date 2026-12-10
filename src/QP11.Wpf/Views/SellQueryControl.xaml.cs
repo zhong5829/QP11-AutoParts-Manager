@@ -137,6 +137,8 @@ public partial class SellQueryControl : UserControl, ITabContent
     {
         try
         {
+            // 外部跳转（新版财务管理）锁定了月结客户模式：活跃客户列表不随日期刷新
+            if (_activeClientsLocked) return;
             var dbFactory = App.ServiceProvider.GetRequiredService<IDbConnectionFactory>();
             using var db = await dbFactory.CreateAsync();
             var sql = @"SELECT c.cid AS Cid, c.name AS Name,
@@ -201,6 +203,38 @@ public partial class SellQueryControl : UserControl, ITabContent
 
     /// <summary>退货反查后台回填版本号：快速连续查询时丢弃过期反查结果</summary>
     private int _returnedQueryVersion;
+
+    /// <summary>月结客户模式锁定：跳转自新版财务管理，活跃客户列表固定为月结客户不随日期刷新</summary>
+    private bool _activeClientsLocked;
+
+    /// <summary>
+    /// 新版财务管理跳转入口：活跃客户列表替换为传入客户（拼音排序、锁定不随日期刷新），
+    /// 单数/金额为跳转方按同一日期范围聚合的真实数据，日期默认当年1月1日~上月月底（可自定义）
+    /// </summary>
+    public void SetMonthlyClientMode(IList<(string Cid, string Name, int SellCount, decimal TotalAmount)> clients,
+        DateTime? startDate = null, DateTime? endDate = null)
+    {
+        _activeClientsLocked = true;
+        _activeClientVersion++; // 丢弃可能在途的活跃客户查询
+        var today = DateTime.Today;
+        dtStart.SelectedDate = startDate ?? new DateTime(today.Year, 1, 1);
+        dtEnd.SelectedDate = endDate ?? new DateTime(today.Year, today.Month, 1).AddDays(-1); // 上月月底
+
+        _allActiveClients = clients
+            .Select(c => new ActiveClientItem
+            {
+                Cid = c.Cid,
+                Name = c.Name,
+                SellCount = c.SellCount,
+                TotalAmount = c.TotalAmount
+            })
+            .OrderBy(c => PinyinHelper.GetPinyinInitials(c.Name ?? ""), StringComparer.OrdinalIgnoreCase)
+            .ThenBy(c => c.Name, StringComparer.Ordinal)
+            .ToList();
+        _customOrder = null;
+        lstActiveClients.ItemsSource = _allActiveClients;
+        UpdateActiveClientCount();
+    }
 
     private void OnDateRangeChanged(object? sender, SelectionChangedEventArgs e)
     {

@@ -294,6 +294,27 @@ public partial class MainWindow : Window
         ctrl.LoadBillForEdit(sn);
     }
 
+    /// <summary>
+    /// 从新版财务管理跳转到销售明细：打开（或切换到）销售明细 Tab，
+    /// 活跃客户列表替换为传入的客户（含单数/金额），日期默认当年1月~上月月底（可自定义）
+    /// </summary>
+    public void OpenSellQueryForMonthlyClients(IList<(string Cid, string Name, int SellCount, decimal TotalAmount)> clients,
+        DateTime? startDate = null, DateTime? endDate = null)
+    {
+        SellQueryControl? control = null;
+        if (_openTabs.TryGetValue("33", out var existing))
+        {
+            mainTab.SelectedItem = existing;
+            control = existing.Content as SellQueryControl;
+        }
+        else
+        {
+            control = new SellQueryControl(App.ServiceProvider.GetRequiredService<SellQueryViewModel>());
+            OpenTab("33", "销售明细", control);
+        }
+        control?.SetMonthlyClientMode(clients, startDate, endDate);
+    }
+
     public void OpenFunctionTab(string tag, string title)
     {
         // VIN查询作为独立非模态窗口打开（单例），不走Tab
@@ -350,6 +371,7 @@ public partial class MainWindow : Window
             "38" => new WindowHostControl("排行榜", () => new RankingWindow()),
             "41" => new WindowHostControl("客户管理", () => new ClientManagerWindow(
                 App.ServiceProvider.GetRequiredService<IClientRepository>())),
+            "49" => new WindowHostControl("新版财务管理", () => new MonthlyFinanceWindow()),
             "42" => new WindowHostControl("供应商管理", () => new SupplierManagerWindow(
                 App.ServiceProvider.GetRequiredService<ISupplierRepository>())),
             "43" => new WindowHostControl("员工管理", () => new UserManagerWindow(

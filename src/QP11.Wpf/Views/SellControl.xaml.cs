@@ -166,7 +166,24 @@ public partial class SellControl : UserControl, ITabContent
         IsVisibleChanged += SellControl_IsVisibleChanged;
         _searchTimer.Tick += (s, e) => { _searchTimer.Stop(); _ = LoadPartList(); };
         PreviewKeyDown += SellControl_PreviewKeyDown;
+        cboClient.ClientSelected += CboClient_ClientSelected; // 客户未分类提醒
         LoadDropdowns();
+    }
+
+    /// <summary>
+    /// 选中客户后检测分类（复用 level 字段存虹梅/月结/散单）：
+    /// 未分类时提醒设置，可一键弹出快捷分类小窗，取消则继续开单不阻断
+    /// </summary>
+    private void CboClient_ClientSelected(object? sender, EventArgs e)
+    {
+        if (sender is not Controls.ClientSearchBox box || box.SelectedClient is not { } client) return;
+        if (!string.IsNullOrWhiteSpace(client.Level)) return;
+        if (MessageBox.Show($"客户「{client.Name}」未设置客户分类（虹梅/月结/散单）。\n\n是否现在设置？（分类用于后续财务对账）",
+                "客户分类提醒", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+
+        var dlg = new ClientCategoryEditWindow(client) { Owner = Window.GetWindow(this) };
+        if (dlg.ShowDialog() == true)
+            client.Level = dlg.SelectedCategory; // 同步开单页客户缓存，本次会话不再重复提醒
     }
 
     private void SellControl_Loaded(object sender, RoutedEventArgs e)

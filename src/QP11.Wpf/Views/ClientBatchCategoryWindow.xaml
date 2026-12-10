@@ -1,0 +1,50 @@
+<Window x:Class="QP11.Wpf.Views.ClientBatchCategoryWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="批量粘贴修改客户分类" Height="520" Width="560"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
+    <Grid Margin="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="2*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,6">
+            <TextBlock Text="目标分类:" VerticalAlignment="Center"/>
+            <ComboBox x:Name="cboCategory" Width="90" Margin="6,0,12,0"/>
+            <TextBlock Text="粘贴客户名单（每行一个，按客户名称精确匹配）" VerticalAlignment="Center"
+                       Foreground="Gray" FontSize="11"/>
+        </StackPanel>
+
+        <TextBox Grid.Row="1" x:Name="txtNames" AcceptsReturn="True" VerticalScrollBarVisibility="Auto"
+                 VerticalContentAlignment="Top" FontSize="13"
+                 ToolTip="每行一个客户名称，与客户资料中的名称完全一致才算命中（含地址尾巴的请写全名）"/>
+
+        <Button Grid.Row="2" Content="匹配预览" Width="90" Height="26" Margin="0,6"
+                HorizontalAlignment="Left" Click="BtnPreview_Click"/>
+
+        <!-- 命中列表 -->
+        <DataGrid Grid.Row="3" x:Name="dgMatched" AutoGenerateColumns="False" IsReadOnly="True"
+                  Margin="0,0,0,4">
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="编号" Width="70" Binding="{Binding Cid}"/>
+                <DataGridTextColumn Header="客户名称" Width="220" Binding="{Binding Name}"/>
+                <DataGridTextColumn Header="当前分类" Width="70" Binding="{Binding CurrentLevel}"/>
+            </DataGrid.Columns>
+        </DataGrid>
+
+        <!-- 未匹配行 -->
+        <TextBox Grid.Row="4" x:Name="txtUnmatched" IsReadOnly="True" Height="70" AcceptsReturn="True"
+                 VerticalScrollBarVisibility="Auto" Foreground="#C62828" FontSize="12"
+                 ToolTip="这些行没有精确匹配到客户，请检查名称（含地址尾巴的需写全名）"/>
+
+        <StackPanel Grid.Row="5" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,10,0,0">
+            <Button x:Name="btnConfirm" Content="确认修改" Width="90" Height="28" Margin="8,0" Click="BtnConfirm_Click"/>
+            <Button Content="取 消" Width="90" Height="28" Margin="8,0" IsCancel="True"/>
+        </StackPanel>
+    </Grid>
+</Window>

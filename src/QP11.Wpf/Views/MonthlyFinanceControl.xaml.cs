@@ -1,0 +1,553 @@
+using System;
+using System.Collections.Generic;
+using System.Data;
+using System.Globalization;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Data;
+using System.Windows.Input;
+using Microsoft.Extensions.DependencyInjection;
+using QP11.Services;
+
+namespace QP11.Wpf.Views;
+
+/// <summary>
+/// 客户分类年度对账表（可复用内页）：按 Category（外地月结/虹梅月结等）出"客户 × 1~12月未做账金额 + 备注"。
+/// 金额口径 = bill_sell.arrear（单据挂账字段，与销售明细/一键做账一致），做账后清零、月度金额同步减少。
+/// 支持 Ctrl+C 复制催账话术（Shift 逐格挑选月份，仅限同一客户），备注独立表按客户×年度存储。
+/// </summary>
+public partial class MonthlyFinanceControl : UserControl
+{
+    private readonly MonthlyFinanceService _service;
+    /// <summary>本页对应的客户分类（client_infor.level 值）</summary>
+    public string Category { get; set; } = QP11.Core.Constants.ClientCategory.Monthly;
+
+    private int _year;
+    private bool _suppressRowLimit;
+    /// <summary>查询结果全量列表（筛选下拉在内存中过滤，不重查数据库）</summary>
+    private List<FinanceRowItem> _allItems = new();
+
+    public MonthlyFinanceControl()
+    {
+        InitializeComponent();
+        _service = App.ServiceProvider.GetRequiredService<MonthlyFinanceService>();
+
+        // 年份下拉：近 3 年（最大到当前年，未来年份不显示），默认当年
+        var current = DateTime.Now.Year;
+        cboYear.ItemsSource = Enumerable.Range(current - 2, 3).ToList();
+        cboYear.SelectedItem = current;
+        _year = current;
+
+        // 筛选下拉：全部/DP/非DP/开票（内存过滤）
+        cboFilter.ItemsSource = new[] { "全部", "DP", "非DP", "开票" };
+        cboFilter.SelectedIndex = 0;
+
+        // 页签切换/首次显示时自动查询（Tab 常驻复用实例，做账后切回自动刷新最新金额）
+        rootGrid.IsVisibleChanged += (_, e) =>
+        {
+            if ((bool)e.NewValue) _ = QueryAsync();
+        };
+    }
+
+    private async void BtnQuery_Click(object sender, RoutedEventArgs e)
+    {
+        if (cboYear.SelectedItem is not int y) return;
+        _year = y;
+        await QueryAsync();
+    }
+
+    private async Task QueryAsync()
+    {
+        try
+        {
+            txtStats.Text = "正在查询...";
+            var rows = await _service.GetMonthlyFinanceAsync(_year, Category);
+            // 合计金额为 0 的客户不显示（12 个月全无未做账）
+            rows = rows.Where(r => r.Total != 0).ToList();
+            // 虹梅月结：按名称里的"N区"+"M号"从小到大排序（4区1号 < 4区8号 < 5区1号），
+            // 没有区号的排最后；其他分类按拼音首字母
+            if (Category == QP11.Core.Constants.ClientCategory.HongMei)
+            {
+                rows = rows
+                    .Select(r => new { Row = r, Zone = ExtractZoneHao(r.Name) })
+                    .OrderBy(x => x.Zone.Zone ?? int.MaxValue)
+                    .ThenBy(x => x.Zone.Hao ?? int.MaxValue)
+                    .ThenBy(x => x.Row.Name, StringComparer.Ordinal)
+                    .Select(x => x.Row)
+                    .ToList();
+            }
+            else
+            {
+                rows = rows
+                    .OrderBy(r => QP11.Wpf.Helpers.PinyinHelper.GetPinyinInitials(r.Name ?? ""), StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(r => r.Name, StringComparer.Ordinal)
+                    .ToList();
+            }
+            var items = rows.Select(r => new FinanceRowItem
+            {
+                Cid = r.Cid,
+                Name = r.Name,
+                M1 = r.Months[0],
+                M2 = r.Months[1],
+                M3 = r.Months[2],
+                M4 = r.Months[3],
+                M5 = r.Months[4],
+                M6 = r.Months[5],
+                M7 = r.Months[6],
+                M8 = r.Months[7],
+                M9 = r.Months[8],
+                M10 = r.Months[9],
+                M11 = r.Months[10],
+                M12 = r.Months[11],
+                Note = r.Note
+            }).ToList();
+            if (items.Count == 0)
+            {
+                _allItems = new List<FinanceRowItem>();
+                dgMain.ItemsSource = _allItems;
+                txtStats.Text = $"{_year} 年没有{Category}客户，请先到客户管理给客户设置【{Category}】分类";
+                return;
+            }
+            dgMain.ItemsSource = _allItems = items;
+            ApplyFilter();
+        }
+        catch (Exception ex)
+        {
+            txtStats.Text = "";
+            MessageBox.Show($"查询失败: {ex.Message}", "错误");
+        }
+    }
+
+    /// <summary>筛选下拉变更（内存过滤，不重查数据库）</summary>
+    private void CboFilter_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_allItems.Count == 0) return;
+        ApplyFilter();
+    }
+
+    /// <summary>按筛选下拉过滤客户：全部 / DP（名称带DP） / 非DP（排除带DP） / 开票（名称带开票），DP 大小写不限</summary>
+    private void ApplyFilter()
+    {
+        var mode = cboFilter.SelectedItem as string ?? "全部";
+        IEnumerable<FinanceRowItem> q = _allItems;
+        switch (mode)
+        {
+            case "DP":
+                q = q.Where(r => (r.Name ?? "").Contains("DP", StringComparison.OrdinalIgnoreCase));
+                break;
+            case "非DP":
+                q = q.Where(r => !(r.Name ?? "").Contains("DP", StringComparison.OrdinalIgnoreCase));
+                break;
+            case "开票":
+                q = q.Where(r => (r.Name ?? "").Contains("开票", StringComparison.Ordinal));
+                break;
+        }
+        var list = q.ToList();
+        dgMain.ItemsSource = list;
+        txtStats.Text = list.Count == _allItems.Count
+            ? $"{Category}客户共 {list.Count} 个（{_year} 年）"
+            : $"显示 {list.Count}/{_allItems.Count} 个客户（{_year} 年）";
+    }
+
+    /// <summary>Ctrl+C 复制催账话术（备注编辑态放行，由 TextBox 自行复制）</summary>
+    private void DgMain_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.C || (Keyboard.Modifiers & ModifierKeys.Control) == 0) return;
+        if (e.OriginalSource is TextBox) return; // 正在编辑备注时走默认复制
+        e.Handled = true;
+        CopyReminder();
+    }
+
+    /// <summary>
+    /// 复制催账话术到剪贴板：
+    /// 未选中月份单元格 → 整行全部非零月份；Shift 逐格挑选月份单元格 → 只算选中的月份（仅限同一客户）。
+    /// 格式：8月775，9月2100，货款一共3705，安排一下！（不带客户名前缀）
+    /// </summary>
+    private void CopyReminder()
+    {
+        if (dgMain.ItemsSource is not IEnumerable<FinanceRowItem>) return;
+        var rowGroups = dgMain.SelectedCells.Cast<DataGridCellInfo>().GroupBy(c => c.Item).ToList();
+        if (rowGroups.Count == 0) return;
+        if (rowGroups.Count > 1)
+        {
+            MessageBox.Show("一次只能复制一个客户的账单，请勿跨客户选择月份", "提示");
+            return;
+        }
+        if (rowGroups[0].Key is not FinanceRowItem row) return;
+
+        // 选中单元格里的月份列（名称/合计/备注列忽略）
+        var months = rowGroups[0]
+            .Select(c => MonthFromHeader(c.Column?.Header?.ToString()))
+            .Where(m => m.HasValue).Select(m => m!.Value)
+            .Distinct().OrderBy(m => m).ToList();
+
+        if (months.Count == 0)
+        {
+            // 没选月份单元格：默认整行全部非零月份
+            months = Enumerable.Range(1, 12).Where(m => row.MonthVals[m - 1] != 0).ToList();
+        }
+        if (months.Count == 0)
+        {
+            MessageBox.Show($"{row.Name} 当前没有待收款月份（全部为 0）", "提示");
+            return;
+        }
+
+        var parts = months.Select(m => $"{m}月{FormatAmt(row.MonthVals[m - 1])}");
+        var sum = months.Sum(m => row.MonthVals[m - 1]);
+        // 不带客户名前缀（用户要求，直接粘贴发送）
+        var text = $"{string.Join("，", parts)}，货款一共{FormatAmt(sum)}，安排一下！";
+        try
+        {
+            // Win32 API + 重试：WPF Clipboard.SetText 偶发 CLIPBRD_E_CANT_OPEN（剪贴板被其他程序短暂占用）
+            var (ok, err) = ClipboardNative.SetTextWithRetry(text);
+            if (!ok)
+            {
+                MessageBox.Show($"复制到剪贴板失败: {err}", "错误");
+                return;
+            }
+            txtStats.Text = $"已复制催账信息（{months.Count} 个月，合计 {sum:0.##}）";
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"复制到剪贴板失败: {ex.Message}", "错误");
+        }
+    }
+
+    /// <summary>列头解析月份（"8月"→8；名称/合计/备注等返回 null）</summary>
+    private static int? MonthFromHeader(string? header)
+    {
+        if (string.IsNullOrEmpty(header) || !header.EndsWith("月")) return null;
+        return int.TryParse(header.TrimEnd('月'), out var m) && m >= 1 && m <= 12 ? m : null;
+    }
+
+    /// <summary>
+    /// Shift+点击 = 逐个挑选月份（选中/取消该格，不做范围框选），且仅限同一客户行内；
+    /// 跨客户点击直接拒绝。备注列不拦截（正常进入编辑）。
+    /// </summary>
+    private void DgMain_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if ((Keyboard.Modifiers & ModifierKeys.Shift) == 0) return;
+        if (e.OriginalSource is TextBox) return; // 备注编辑态放行
+        var cell = FindCellAncestor(e.OriginalSource as DependencyObject);
+        if (cell == null) return;
+
+        var selectedItems = dgMain.SelectedCells.Cast<DataGridCellInfo>()
+            .Select(c => c.Item).Distinct().ToList();
+
+        if (selectedItems.Count == 0)
+        {
+            // 无任何选中时的第一次 Shift+点击：先建立当前单元格锚点再选中。
+            // 直接设容器 IsSelected 会被 DataGrid 的空 CurrentCell 状态重置（实测首次点击不生效）
+            _suppressRowLimit = true;
+            try
+            {
+                dgMain.CurrentCell = new DataGridCellInfo(cell);
+                cell.IsSelected = true;
+                cell.Focus();
+            }
+            finally { _suppressRowLimit = false; }
+            e.Handled = true;
+            return;
+        }
+
+        if (selectedItems.Any(i => !ReferenceEquals(i, cell.DataContext)))
+        {
+            MessageBox.Show("只能选择同一客户的月份单元格", "提示");
+            e.Handled = true;
+            return;
+        }
+
+        cell.IsSelected = !cell.IsSelected;
+        e.Handled = true; // 阻止 DataGrid 默认的 Shift 范围框选
+    }
+
+    /// <summary>可视树向上找所属单元格</summary>
+    private static DataGridCell? FindCellAncestor(DependencyObject? source)
+    {
+        for (var d = source; d != null; d = System.Windows.Media.VisualTreeHelper.GetParent(d))
+            if (d is DataGridCell cell) return cell;
+        return null;
+    }
+
+    /// <summary>
+    /// 禁止跨行多选：催账只能同一客户的月份。检测到选中单元格跨行时，
+    /// 自动收缩到最近一次点击的行（Shift/Ctrl 点到其他行会重置为该行单格）。
+    /// </summary>
+    private void DgMain_SelectedCellsChanged(object sender, SelectedCellsChangedEventArgs e)
+    {
+        if (_suppressRowLimit) return;
+        var items = dgMain.SelectedCells.Cast<DataGridCellInfo>().Select(c => c.Item).Distinct().ToList();
+        if (items.Count <= 1) return;
+
+        var keepItem = e.AddedCells.Count > 0 ? e.AddedCells.Last().Item : items.Last();
+        var keep = dgMain.SelectedCells.Cast<DataGridCellInfo>()
+            .Where(c => ReferenceEquals(c.Item, keepItem)).ToList();
+
+        _suppressRowLimit = true;
+        try
+        {
+            dgMain.UnselectAllCells();
+            foreach (var cell in keep)
+                SelectCellContainer(cell);
+        }
+        finally { _suppressRowLimit = false; }
+    }
+
+    /// <summary>容器层选中单个单元格（虚拟化下刚点击的行一定已生成容器）</summary>
+    private void SelectCellContainer(DataGridCellInfo cell)
+    {
+        if (cell.Item == null || cell.Column == null) return;
+        if (dgMain.ItemContainerGenerator.ContainerFromItem(cell.Item) is DataGridRow rowContainer)
+        {
+            var presenter = FindVisualChild<System.Windows.Controls.Primitives.DataGridCellsPresenter>(rowContainer);
+            var target = presenter?.Items.OfType<DataGridCell>().FirstOrDefault(c => c.Column == cell.Column);
+            if (target != null) target.IsSelected = true;
+        }
+    }
+
+    private static T? FindVisualChild<T>(DependencyObject parent) where T : DependencyObject
+    {
+        int count = System.Windows.Media.VisualTreeHelper.GetChildrenCount(parent);
+        for (int i = 0; i < count; i++)
+        {
+            var child = System.Windows.Media.VisualTreeHelper.GetChild(parent, i);
+            if (child is T found) return found;
+            var deeper = FindVisualChild<T>(child);
+            if (deeper != null) return deeper;
+        }
+        return null;
+    }
+
+    /// <summary>金额格式：整数不带小数（775），小数保留（775.5）</summary>
+    private static string FormatAmt(decimal d) => d.ToString("0.##");
+
+    /// <summary>从客户名称提取园区"区号+号"（"虹梅阁致24区6号"→(24,6)；"4区1号"→(4,1)；无"N区"返回 (null,null)）</summary>
+    private static (int? Zone, int? Hao) ExtractZoneHao(string? name)
+    {
+        if (string.IsNullOrEmpty(name)) return (null, null);
+        var m = System.Text.RegularExpressions.Regex.Match(name, @"(\d+)\s*区");
+        if (!m.Success) return (null, null);
+        int zone = int.Parse(m.Groups[1].Value);
+        // 区号后面紧跟的"M号"（4区8号 → 号=8；有区无号 → null 排该区内最后）
+        var m2 = System.Text.RegularExpressions.Regex.Match(name.Substring(m.Index + m.Length), @"^\s*(\d+)\s*号");
+        return (zone, m2.Success ? int.Parse(m2.Groups[1].Value) : (int?)null);
+    }
+
+    /// <summary>备注单元格编辑提交后保存（独立备注表，客户×年度一条）</summary>
+    private async void DgMain_CellEditEnding(object sender, DataGridCellEditEndingEventArgs e)
+    {
+        if (e.EditAction != DataGridEditAction.Commit) return;
+        if (e.Column.Header?.ToString() != "备注") return;
+        if (e.Row.Item is not FinanceRowItem item || string.IsNullOrEmpty(item.Cid)) return;
+
+        var newText = (e.EditingElement as System.Windows.Controls.TextBox)?.Text ?? "";
+        try
+        {
+            await _service.SaveNoteAsync(item.Cid!, _year, newText);
+            txtStats.Text = $"已保存备注：{item.Name}";
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"保存备注失败: {ex.Message}", "错误");
+        }
+    }
+
+    /// <summary>导出当前年份对账表到 Excel</summary>
+    private async void BtnExport_Click(object sender, RoutedEventArgs e)
+    {
+        if (dgMain.ItemsSource is not IEnumerable<FinanceRowItem> items || !items.Any())
+        {
+            MessageBox.Show("无数据可导出，请先查询", "提示");
+            return;
+        }
+
+        try
+        {
+            var dt = new DataTable();
+            dt.Columns.Add("客户名称");
+            dt.Columns.Add("合计");
+            for (int m = 1; m <= 12; m++) dt.Columns.Add($"{m}月");
+            dt.Columns.Add("备注");
+
+            foreach (var it in items)
+            {
+                var row = dt.NewRow();
+                row["客户名称"] = it.Name ?? "";
+                row["合计"] = it.Total;
+                row["1月"] = it.M1; row["2月"] = it.M2; row["3月"] = it.M3; row["4月"] = it.M4;
+                row["5月"] = it.M5; row["6月"] = it.M6; row["7月"] = it.M7; row["8月"] = it.M8;
+                row["9月"] = it.M9; row["10月"] = it.M10; row["11月"] = it.M11; row["12月"] = it.M12;
+                row["备注"] = it.Note ?? "";
+                dt.Rows.Add(row);
+            }
+
+            var exportSvc = App.ServiceProvider.GetRequiredService<ExportService>();
+            var dlg = new Microsoft.Win32.SaveFileDialog
+            {
+                Title = "导出对账表",
+                Filter = "Excel 文件 (*.xlsx)|*.xlsx",
+                FileName = $"对账表_{Category}_{_year}.xlsx",
+                InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.Desktop)
+            };
+            if (dlg.ShowDialog() != true) return;
+            var (path, error) = await exportSvc.ExportMultiSheetToPathAsync(
+                dlg.FileName, (dt, $"对账{_year}", new HashSet<int>()));
+            if (error != null) MessageBox.Show(error, "导出失败");
+            else MessageBox.Show($"导出成功：{path}", "提示");
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"导出失败: {ex.Message}", "错误");
+        }
+    }
+
+    /// <summary>跳转到销售明细对账：活跃客户换成当前筛选后的客户（含真实单数/金额），日期当年1月~上月月底</summary>
+    private async void BtnGoSellQuery_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var filtered = (dgMain.ItemsSource as IEnumerable<FinanceRowItem>)?.ToList() ?? new List<FinanceRowItem>();
+            if (filtered.Count == 0)
+            {
+                MessageBox.Show("当前列表为空（未查询或筛选结果为空）", "提示");
+                return;
+            }
+            txtStats.Text = "正在获取客户...";
+            var stats = await _service.GetClientStatsAsync(
+                filtered.Select(f => f.Cid!).ToList(),
+                new DateTime(DateTime.Today.Year, 1, 1),
+                new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1));
+            var statMap = stats.ToDictionary(s => s.Cid, s => (s.SellCount, s.TotalAmount));
+            var clients = filtered.Select(f =>
+            {
+                var (cnt, total) = statMap.TryGetValue(f.Cid ?? "", out var v) ? v : (0, 0m);
+                return (f.Cid ?? "", f.Name ?? "", cnt, total);
+            }).ToList();
+            if (Application.Current.MainWindow is not MainWindow main)
+            {
+                txtStats.Text = "";
+                return;
+            }
+            txtStats.Text = "";
+            main.OpenSellQueryForMonthlyClients(clients);
+        }
+        catch (Exception ex)
+        {
+            txtStats.Text = "";
+            MessageBox.Show($"跳转失败: {ex.Message}", "错误");
+        }
+    }
+}
+
+/// <summary>负数金额判断（月度列红色高亮触发用）：decimal &lt; 0 返回 true</summary>
+public class NegativeToBoolConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
+        => value is decimal d && d < 0;
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture)
+        => throw new NotSupportedException();
+}
+
+/// <summary>字符串包含判断（客户名带"开票"黄色高亮触发用）：value 包含 parameter 关键字返回 true</summary>
+public class StringContainsConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
+        => value is string s && parameter is string kw && kw.Length > 0 && s.Contains(kw, StringComparison.Ordinal);
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture)
+        => throw new NotSupportedException();
+}
+
+/// <summary>
+/// Win32 剪贴板写入（用户指定方案）：OpenClipboard 失败时重试，
+/// 规避 WPF Clipboard.SetText 偶发的 CLIPBRD_E_CANT_OPEN（剪贴板被微信/输入法等短暂占用）
+/// </summary>
+public static class ClipboardNative
+{
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool OpenClipboard(IntPtr hWndNewOwner);
+    [DllImport("user32.dll")]
+    private static extern bool CloseClipboard();
+    [DllImport("user32.dll")]
+    private static extern bool EmptyClipboard();
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetClipboardData(uint uFormat, IntPtr hMem);
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GlobalAlloc(uint uFlags, nuint dwBytes);
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GlobalLock(IntPtr hMem);
+    [DllImport("kernel32.dll")]
+    private static extern bool GlobalUnlock(IntPtr hMem);
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GlobalFree(IntPtr hMem);
+
+    private const uint CF_UNICODETEXT = 13;
+    private const uint GMEM_MOVEABLE = 0x0002;
+
+    public static (bool Ok, string Error) SetTextWithRetry(string text, int retries = 10)
+    {
+        for (int attempt = 1; attempt <= retries; attempt++)
+        {
+            if (!OpenClipboard(IntPtr.Zero))
+            {
+                Thread.Sleep(50);
+                continue;
+            }
+            try
+            {
+                EmptyClipboard();
+                var bytes = Encoding.Unicode.GetBytes(text + "\0");
+                var hMem = GlobalAlloc(GMEM_MOVEABLE, (nuint)bytes.Length);
+                if (hMem == IntPtr.Zero) return (false, "GlobalAlloc 失败");
+                var ptr = GlobalLock(hMem);
+                if (ptr == IntPtr.Zero)
+                {
+                    GlobalFree(hMem);
+                    return (false, "GlobalLock 失败");
+                }
+                try { Marshal.Copy(bytes, 0, ptr, bytes.Length); }
+                finally { GlobalUnlock(hMem); }
+                if (SetClipboardData(CF_UNICODETEXT, hMem) == IntPtr.Zero)
+                {
+                    // 失败时系统未接管内存，需要自行释放；成功后归系统所有，不能再 Free
+                    GlobalFree(hMem);
+                    return (false, "SetClipboardData 失败");
+                }
+                return (true, "");
+            }
+            finally { CloseClipboard(); }
+        }
+        return (false, $"剪贴板被其他程序占用（已重试 {retries} 次仍无法打开）");
+    }
+}
+
+/// <summary>月结对账行（DataGrid 绑定用，合计为计算属性）</summary>
+public class FinanceRowItem
+{
+    public string? Cid { get; set; }
+    public string? Name { get; set; }
+    public decimal M1 { get; set; }
+    public decimal M2 { get; set; }
+    public decimal M3 { get; set; }
+    public decimal M4 { get; set; }
+    public decimal M5 { get; set; }
+    public decimal M6 { get; set; }
+    public decimal M7 { get; set; }
+    public decimal M8 { get; set; }
+    public decimal M9 { get; set; }
+    public decimal M10 { get; set; }
+    public decimal M11 { get; set; }
+    public decimal M12 { get; set; }
+    public string? Note { get; set; }
+
+    public decimal Total => M1 + M2 + M3 + M4 + M5 + M6 + M7 + M8 + M9 + M10 + M11 + M12;
+
+    /// <summary>月份金额数组（下标 0=1月，催账复制用）</summary>
+    public decimal[] MonthVals => new[] { M1, M2, M3, M4, M5, M6, M7, M8, M9, M10, M11, M12 };
+}

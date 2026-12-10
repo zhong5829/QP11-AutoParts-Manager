@@ -22,7 +22,7 @@
                 <DataGridTextColumn Header="编号" Width="80" Binding="{Binding Cid}"/>
                 <DataGridTextColumn Header="名称" Width="150" Binding="{Binding Name}"/>
                 <DataGridTextColumn Header="电话" Width="120" Binding="{Binding Tel}"/>
-                <DataGridTextColumn Header="等级" Width="50" Binding="{Binding Level}"/>
+                <DataGridTextColumn Header="分类" Width="50" Binding="{Binding Level}"/>
                 <DataGridTextColumn Header="信用额度" Width="80" Binding="{Binding Credit, StringFormat=c2}"/>
                 <DataGridTextColumn Header="欠款" Width="80" Binding="{Binding SellUse, StringFormat=c2}"/>
             </DataGrid.Columns>

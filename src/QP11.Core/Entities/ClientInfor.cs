@@ -67,23 +67,17 @@ public class ClientInfor
     public decimal? SellUse { get; set; }
 
     /// <summary>
-    /// 验证客户折扣率是否超出限制
+    /// 验证客户折扣率是否超出限制（原按等级分档的逻辑已取消——等级字段实际从未启用，
+    /// 统一按默认上限校验）
     /// </summary>
     /// <exception cref="BusinessRuleException">超出折扣限制时抛出</exception>
     public void ValidateDiscount(decimal requestedDiscount)
     {
-        decimal maxAllowed;
-        switch (Level)
-        {
-            case "VIP": maxAllowed = 0.70m; break;
-            case "普通": maxAllowed = 0.85m; break;
-            default: maxAllowed = 0.95m; break;
-        }
-
+        const decimal maxAllowed = 0.95m;
         if (requestedDiscount > maxAllowed)
         {
             throw new BusinessRuleException(
-                $"超出{Level}客户的最大支付比例限制({maxAllowed:P0}，即最低{maxAllowed:P0}折)");
+                $"超出最大支付比例限制({maxAllowed:P0}，即最低{maxAllowed:P0}折)");
         }
     }
 }

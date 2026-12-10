@@ -1,0 +1,23 @@
+<Window x:Class="QP11.Wpf.Views.ClientCategoryEditWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="设置客户分类" Height="170" Width="360"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" ResizeMode="NoResize">
+    <Grid Margin="14">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <TextBlock x:Name="txtClientName" FontWeight="Bold" Foreground="#1E6BB8" Margin="0,0,0,8"
+                   TextTrimming="CharacterEllipsis"/>
+        <StackPanel Grid.Row="1" Orientation="Horizontal">
+            <TextBlock Text="客户分类:" VerticalAlignment="Center"/>
+            <ComboBox x:Name="cboCategory" Width="110" Margin="8,0,0,0"/>
+        </StackPanel>
+        <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,14,0,0">
+            <Button Content="保 存" Width="80" Height="28" Margin="8,0" Click="BtnSave_Click" IsDefault="True"/>
+            <Button Content="取 消" Width="80" Height="28" Margin="8,0" IsCancel="True"/>
+        </StackPanel>
+    </Grid>
+</Window>

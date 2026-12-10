@@ -31,11 +31,9 @@
         <TextBox Grid.Row="3" Grid.Column="1" x:Name="txtMobile" Margin="2,5" TabIndex="4"/>
         <TextBlock Grid.Row="4" Text="地址:" VerticalAlignment="Center" Margin="0,5,0,0"/>
         <TextBox Grid.Row="4" Grid.Column="1" x:Name="txtAddress" Margin="2,5" TabIndex="5"/>
-        <TextBlock Grid.Row="5" Text="等级:" VerticalAlignment="Center" Margin="0,5,0,0"/>
-        <ComboBox Grid.Row="5" Grid.Column="1" x:Name="cboLevel" Margin="2,5" IsEditable="True" TabIndex="6">
-            <ComboBoxItem Content="普通"/>
-            <ComboBoxItem Content="VIP"/>
-        </ComboBox>
+        <TextBlock Grid.Row="5" Text="客户分类:" VerticalAlignment="Center" Margin="0,5,0,0"/>
+        <ComboBox Grid.Row="5" Grid.Column="1" x:Name="cboLevel" Margin="2,5" IsEditable="False" TabIndex="6"
+                  ToolTip="虹梅/月结/散单，新增客户必选；分类用于后续财务对账板块划分"/>
         <TextBlock Grid.Row="6" Text="信用额度:" VerticalAlignment="Center" Margin="0,5,0,0"/>
         <TextBox Grid.Row="6" Grid.Column="1" x:Name="txtCredit" Text="0" Margin="2,5" TabIndex="7"/>
         <TextBlock Grid.Row="7" Text="联系人:" VerticalAlignment="Center" Margin="0,5,0,0"/>

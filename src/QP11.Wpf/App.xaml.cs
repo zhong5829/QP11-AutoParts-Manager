@@ -183,6 +183,7 @@ public partial class App : Application
             services.AddSingleton<MemoService>();
             services.AddSingleton<PrintLogService>();
             services.AddSingleton<PartFactoryNoService>();
+            services.AddSingleton<MonthlyFinanceService>();
 
             // ViewModel
             services.AddTransient<SellViewModel>();
