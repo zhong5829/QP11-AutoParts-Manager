@@ -181,6 +181,15 @@ public partial class BuyReturnWindow : UserControl, ITabContent
 
         Dispatcher.BeginInvoke(() =>
         {
+            // 库存为 0 的配件不可退货（退货会扣减库存，避免负库存）
+            if (item.StockAmount <= 0)
+            {
+                MessageBox.Show($"配件 {item.PartNo} 当前库存为 0，不可操作", "提示",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+                item.ReturnAmount = 0;
+                UpdateSummary();
+                return;
+            }
             if (item.ReturnAmount > item.RemainAmount)
             {
                 MessageBox.Show($"退货数量({item.ReturnAmount})不能超过可退数量({item.RemainAmount})", "提示",
@@ -223,6 +232,15 @@ public partial class BuyReturnWindow : UserControl, ITabContent
         if (returnItems.Count == 0)
         {
             MessageBox.Show("请先双击进货单据加载明细，并填写退货数量", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        // 库存为 0 的配件不可退货（退货会扣减库存导致负库存）
+        var zeroStock = returnItems.Where(d => d.StockAmount <= 0).ToList();
+        if (zeroStock.Count > 0)
+        {
+            var names = string.Join("、", zeroStock.Select(d => d.PartNo).Distinct());
+            MessageBox.Show($"以下配件当前库存为 0，不可操作：{names}", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
@@ -326,7 +344,9 @@ public partial class BuyReturnWindow : UserControl, ITabContent
             {
                 var stockSql = "SELECT partid, amount FROM part_stock WHERE partid IN @Partids";
                 var stocks = await db.QueryAsync<(long partid, long amount)>(stockSql, new { Partids = partids });
-                foreach (var s in stocks) stockMap[s.partid] = s.amount;
+                // part_stock 为多仓表，同一配件多行，库存必须累加（覆盖会只留最后一仓导致库存误判为 0）
+                foreach (var s in stocks)
+                    stockMap[s.partid] = stockMap.TryGetValue(s.partid, out var v) ? v + s.amount : s.amount;
             }
 
             var sid = cboSupplier.SelectedSupplierId ?? "";

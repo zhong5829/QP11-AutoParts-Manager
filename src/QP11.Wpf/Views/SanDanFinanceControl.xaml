@@ -63,7 +63,7 @@
                             </Style>
                         </DataGridTextColumn.ElementStyle>
                     </DataGridTextColumn>
-                    <DataGridTextColumn Header="金额" Width="110" Binding="{Binding Amount, StringFormat=N2}" IsReadOnly="True">
+                    <DataGridTextColumn Header="金额" Width="110" Binding="{Binding Amount, StringFormat=N0}" IsReadOnly="True">
                         <DataGridTextColumn.ElementStyle>
                             <Style TargetType="TextBlock">
                                 <Setter Property="HorizontalAlignment" Value="Right"/>
@@ -113,7 +113,7 @@
                             </Style>
                         </DataGridTextColumn.ElementStyle>
                     </DataGridTextColumn>
-                    <DataGridTextColumn Header="金额" Width="110" Binding="{Binding Amount, StringFormat=N2}" IsReadOnly="True">
+                    <DataGridTextColumn Header="金额" Width="110" Binding="{Binding Amount, StringFormat=N0}" IsReadOnly="True">
                         <DataGridTextColumn.ElementStyle>
                             <Style TargetType="TextBlock">
                                 <Setter Property="HorizontalAlignment" Value="Right"/>

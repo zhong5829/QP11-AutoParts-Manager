@@ -43,9 +43,11 @@ public partial class MonthlyFinanceControl : UserControl
         cboYear.SelectedItem = current;
         _year = current;
 
-        // 筛选下拉：全部/DP/非DP/开票（内存过滤）
+        // 筛选下拉：全部/DP/非DP/开票（内存过滤）+ 合计筛选：全部/合计为0/合计非0
         cboFilter.ItemsSource = new[] { "全部", "DP", "非DP", "开票" };
         cboFilter.SelectedIndex = 0;
+        cboTotalFilter.ItemsSource = new[] { "全部", "合计为0", "合计非0" };
+        cboTotalFilter.SelectedIndex = 0;
 
         // 页签切换/首次显示时自动查询（Tab 常驻复用实例，做账后切回自动刷新最新金额）
         rootGrid.IsVisibleChanged += (_, e) =>
@@ -67,8 +69,6 @@ public partial class MonthlyFinanceControl : UserControl
         {
             txtStats.Text = "正在查询...";
             var rows = await _service.GetMonthlyFinanceAsync(_year, Category);
-            // 合计金额为 0 的客户不显示（12 个月全无未做账）
-            rows = rows.Where(r => r.Total != 0).ToList();
             // 虹梅月结：按名称里的"N区"+"M号"从小到大排序（4区1号 < 4区8号 < 5区1号），
             // 没有区号的排最后；其他分类按拼音首字母
             if (Category == QP11.Core.Constants.ClientCategory.HongMei)
@@ -132,7 +132,18 @@ public partial class MonthlyFinanceControl : UserControl
         ApplyFilter();
     }
 
-    /// <summary>按筛选下拉过滤客户：全部 / DP（名称带DP） / 非DP（排除带DP） / 开票（名称带开票），DP 大小写不限</summary>
+    /// <summary>合计筛选下拉变更（内存过滤，不重查数据库）</summary>
+    private void CboTotalFilter_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_allItems.Count == 0) return;
+        ApplyFilter();
+    }
+
+    /// <summary>
+    /// 按两个筛选下拉组合过滤客户（客户名筛选 + 合计筛选，均为内存过滤不重查数据库）：
+    /// 客户名：全部 / DP（名称带DP） / 非DP（排除带DP） / 开票（名称带开票），DP 大小写不限；
+    /// 合计：全部 / 合计为0 / 合计非0
+    /// </summary>
     private void ApplyFilter()
     {
         var mode = cboFilter.SelectedItem as string ?? "全部";
@@ -149,6 +160,12 @@ public partial class MonthlyFinanceControl : UserControl
                 q = q.Where(r => (r.Name ?? "").Contains("开票", StringComparison.Ordinal));
                 break;
         }
+        var totalMode = cboTotalFilter.SelectedItem as string ?? "全部";
+        if (totalMode == "合计为0")
+            q = q.Where(r => r.Total == 0);
+        else if (totalMode == "合计非0")
+            q = q.Where(r => r.Total != 0);
+
         var list = q.ToList();
         dgMain.ItemsSource = list;
         txtStats.Text = list.Count == _allItems.Count
@@ -156,41 +173,79 @@ public partial class MonthlyFinanceControl : UserControl
             : $"显示 {list.Count}/{_allItems.Count} 个客户（{_year} 年）";
     }
 
-    /// <summary>Ctrl+C 复制催账话术（备注编辑态放行，由 TextBox 自行复制）</summary>
+    /// <summary>Ctrl+C 复制（备注编辑态放行）：合计格=催账话术 / 名称列=客户名称列表 / 月份格=月份话术</summary>
     private void DgMain_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key != Key.C || (Keyboard.Modifiers & ModifierKeys.Control) == 0) return;
         if (e.OriginalSource is TextBox) return; // 正在编辑备注时走默认复制
         e.Handled = true;
-        CopyReminder();
+        CopySelection();
     }
 
     /// <summary>
-    /// 复制催账话术到剪贴板：
-    /// 未选中月份单元格 → 整行全部非零月份；Shift 逐格挑选月份单元格 → 只算选中的月份（仅限同一客户）。
-    /// 格式：8月775，9月2100，货款一共3705，安排一下！（不带客户名前缀）
+    /// Ctrl+C 分派：
+    /// 1) 仅选中客户名称列（支持按住左键下滑跨行多选）→ 复制客户名称，每行一个；
+    /// 2) 选中合计单元格（仅一个客户）→ 复制催账话术（全部非零月份，排除当月，不带客户名）；
+    /// 3) 选中月份单元格 → 复制所选月份话术（仅限同一客户）。
     /// </summary>
-    private void CopyReminder()
+    private void CopySelection()
     {
         if (dgMain.ItemsSource is not IEnumerable<FinanceRowItem>) return;
-        var rowGroups = dgMain.SelectedCells.Cast<DataGridCellInfo>().GroupBy(c => c.Item).ToList();
-        if (rowGroups.Count == 0) return;
-        if (rowGroups.Count > 1)
+        var cells = dgMain.SelectedCells.Cast<DataGridCellInfo>().ToList();
+        if (cells.Count == 0) return;
+
+        static bool IsNameCol(DataGridCellInfo c) => c.Column?.Header?.ToString() == "客户名称";
+        var nameCells = cells.Where(IsNameCol).ToList();
+        var otherCells = cells.Where(c => !IsNameCol(c)).ToList();
+
+        // 1) 客户名称列表复制
+        if (otherCells.Count == 0 && nameCells.Count > 0)
         {
-            MessageBox.Show("一次只能复制一个客户的账单，请勿跨客户选择月份", "提示");
+            var names = nameCells
+                .Select(c => (c.Item as FinanceRowItem)?.Name ?? "")
+                .Where(n => n.Length > 0)
+                .Distinct()
+                .ToList();
+            if (names.Count == 0) return;
+            var (ok, err) = ClipboardNative.SetTextWithRetry(string.Join("\r\n", names));
+            if (!ok)
+            {
+                MessageBox.Show($"复制到剪贴板失败: {err}", "错误");
+                return;
+            }
+            txtStats.Text = $"已复制 {names.Count} 个客户名称";
             return;
         }
-        if (rowGroups[0].Key is not FinanceRowItem row) return;
 
-        // 选中单元格里的月份列（名称/合计/备注列忽略）
+        // 2) 催账话术（合计单元格触发）
+        var totalCell = cells.FirstOrDefault(c => c.Column?.Header?.ToString() == "合计");
+        if (totalCell != null)
+        {
+            if (cells.Select(c => c.Item).Distinct().Count() > 1)
+            {
+                MessageBox.Show("一次只能复制一个客户的账单，请勿跨客户选择", "提示");
+                return;
+            }
+            if (totalCell.Item is FinanceRowItem row) CopyReminderCore(row);
+            return;
+        }
+
+        // 3) 月份话术（原逻辑）
+        var rowGroups = cells.GroupBy(c => c.Item).ToList();
+        if (rowGroups.Count != 1 || rowGroups[0].Key is not FinanceRowItem monthRow) return;
         var months = rowGroups[0]
             .Select(c => MonthFromHeader(c.Column?.Header?.ToString()))
             .Where(m => m.HasValue).Select(m => m!.Value)
             .Distinct().OrderBy(m => m).ToList();
+        if (months.Count > 0)
+            CopyReminderCore(monthRow, months);
+    }
 
-        if (months.Count == 0)
+    /// <summary>生成并复制催账话术；months 为空时默认整行全部非零月份（自动排除当月）</summary>
+    private void CopyReminderCore(FinanceRowItem row, List<int>? months = null)
+    {
+        if (months == null || months.Count == 0)
         {
-            // 没选月份单元格：默认整行全部非零月份
             months = Enumerable.Range(1, 12).Where(m => row.MonthVals[m - 1] != 0).ToList();
         }
         // 复制排除当月：当前年的当月未结束（页面显示"待统计"），不进催账话术
@@ -230,15 +285,29 @@ public partial class MonthlyFinanceControl : UserControl
     }
 
     /// <summary>
-    /// Shift+点击 = 逐个挑选月份（选中/取消该格，不做范围框选），且仅限同一客户行内；
-    /// 跨客户点击直接拒绝。备注列不拦截（正常进入编辑）。
+    /// 客户名称列：清空现有选择后交给 DataGrid 原生处理（单击选中 / 按住左键下滑跨行多选，复制客户名称用）；
+    /// 其他列：Shift+点击 = 逐个挑选月份（选中/取消该格，不做范围框选），且仅限同一客户行内。
+    /// 备注列不拦截（正常进入编辑）。
     /// </summary>
     private void DgMain_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
-        if ((Keyboard.Modifiers & ModifierKeys.Shift) == 0) return;
         if (e.OriginalSource is TextBox) return; // 备注编辑态放行
         var cell = FindCellAncestor(e.OriginalSource as DependencyObject);
         if (cell == null) return;
+
+        // 客户名称列 → 原生跨行多选
+        if (cell.Column?.Header?.ToString() == "客户名称")
+        {
+            if (dgMain.SelectedCells.Count > 0)
+            {
+                _suppressRowLimit = true;
+                try { dgMain.UnselectAllCells(); }
+                finally { _suppressRowLimit = false; }
+            }
+            return;
+        }
+
+        if ((Keyboard.Modifiers & ModifierKeys.Shift) == 0) return;
 
         var selectedItems = dgMain.SelectedCells.Cast<DataGridCellInfo>()
             .Select(c => c.Item).Distinct().ToList();
@@ -281,10 +350,13 @@ public partial class MonthlyFinanceControl : UserControl
     /// <summary>
     /// 禁止跨行多选：催账只能同一客户的月份。检测到选中单元格跨行时，
     /// 自动收缩到最近一次点击的行（Shift/Ctrl 点到其他行会重置为该行单格）。
+    /// 纯客户名称列的跨行选择放行（批量复制客户名称用）。
     /// </summary>
     private void DgMain_SelectedCellsChanged(object sender, SelectedCellsChangedEventArgs e)
     {
         if (_suppressRowLimit) return;
+        // 纯名称列（含跨行）放行；名称列点击清空选择时 AddedCells 为空也放行
+        if (e.AddedCells.Count == 0 || e.AddedCells.All(c => c.Column?.Header?.ToString() == "客户名称")) return;
         var items = dgMain.SelectedCells.Cast<DataGridCellInfo>().Select(c => c.Item).Distinct().ToList();
         if (items.Count <= 1) return;
 
@@ -332,10 +404,10 @@ public partial class MonthlyFinanceControl : UserControl
 
     /// <summary>
     /// 月份单元格显示文本：查询当前年的"当月"（未结束）显示"待统计"不计算，
-    /// 其他月份显示金额字符串
+    /// 其他月份显示金额整数（不带小数）
     /// </summary>
     private static string CellText(decimal value, int month, int year)
-        => year == DateTime.Now.Year && month == DateTime.Now.Month ? "待统计" : value.ToString("N2");
+        => year == DateTime.Now.Year && month == DateTime.Now.Month ? "待统计" : value.ToString("N0");
 
     /// <summary>从客户名称提取园区"区号+号"（"虹梅阁致24区6号"→(24,6)；"4区1号"→(4,1)；无"N区"返回 (null,null)）</summary>
     private static (int? Zone, int? Hao) ExtractZoneHao(string? name)
@@ -475,6 +547,21 @@ public class StringContainsConverter : IValueConverter
 {
     public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
         => value is string s && parameter is string kw && kw.Length > 0 && s.Contains(kw, StringComparison.Ordinal);
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture)
+        => throw new NotSupportedException();
+}
+
+/// <summary>金额为 0 判断（月度单元格淡灰背景触发用）：decimal 为 0 或金额字符串解析为 0 返回 true</summary>
+public class ZeroToBoolConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
+    {
+        if (value is decimal d) return d == 0;
+        if (value is string s && decimal.TryParse(s, NumberStyles.Any, CultureInfo.InvariantCulture, out var v))
+            return v == 0;
+        return false;
+    }
 
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture)
         => throw new NotSupportedException();

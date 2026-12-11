@@ -500,8 +500,20 @@ public partial class PrintPreviewWindow : Window
         docReader.Document = doc;
     }
 
+    private DateTime _lastPrintTime = DateTime.MinValue;
+    /// <summary>打印按钮冷却间隔：4 秒内不能连续点击，避免重复打印</summary>
+    private static readonly TimeSpan PrintCooldown = TimeSpan.FromSeconds(4);
+
     private async void BtnPrint_Click(object sender, RoutedEventArgs e)
     {
+        // 防重复打印：4 秒内不允许多次点击
+        if (DateTime.Now - _lastPrintTime < PrintCooldown)
+        {
+            MessageBox.Show("打印任务已发送，请勿连续点击（4 秒内不可重复打印）", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        _lastPrintTime = DateTime.Now;
+
         // 提交正在编辑的单元格，确保本次打印使用最新值
         FinishCellEdit(true);
 

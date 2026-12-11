@@ -5,6 +5,7 @@
     <UserControl.Resources>
         <local:NegativeToBoolConverter x:Key="NegChk"/>
         <local:StringContainsConverter x:Key="ContainsChk"/>
+        <local:ZeroToBoolConverter x:Key="ZeroChk"/>
     </UserControl.Resources>
     <Grid x:Name="rootGrid" Margin="4">
         <Grid.RowDefinitions>
@@ -22,6 +23,9 @@
             <TextBlock Text="筛选:" VerticalAlignment="Center" Margin="12,0,3,0"/>
             <ComboBox x:Name="cboFilter" Width="75" SelectionChanged="CboFilter_SelectionChanged"
                       ToolTip="全部=不筛选；DP=只显示名称带DP的客户；非DP=排除名称带DP的客户；开票=只显示名称带开票的客户"/>
+            <TextBlock Text="合计:" VerticalAlignment="Center" Margin="10,0,3,0"/>
+            <ComboBox x:Name="cboTotalFilter" Width="85" SelectionChanged="CboTotalFilter_SelectionChanged"
+                      ToolTip="按合计金额筛选：全部 / 合计为0 / 合计非0"/>
             <TextBlock x:Name="txtStats" VerticalAlignment="Center" Margin="12,0,0,0" Foreground="Gray"/>
         </StackPanel>
 
@@ -44,7 +48,7 @@
                         </Style>
                     </DataGridTextColumn.ElementStyle>
                 </DataGridTextColumn>
-                <DataGridTextColumn Header="合计" Width="80" Binding="{Binding Total, StringFormat=N2}" IsReadOnly="True">
+                <DataGridTextColumn Header="合计" Width="80" Binding="{Binding Total, StringFormat=N0}" IsReadOnly="True">
                     <DataGridTextColumn.ElementStyle>
                         <Style TargetType="TextBlock">
                             <Setter Property="Foreground" Value="#2E7D32"/>
@@ -66,6 +70,15 @@
                             </Style.Triggers>
                         </Style>
                     </DataGridTextColumn.ElementStyle>
+                    <DataGridTextColumn.CellStyle>
+                        <Style TargetType="DataGridCell">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding M1, Converter={StaticResource ZeroChk}}" Value="True">
+                                    <Setter Property="Background" Value="#E8E8E8"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </DataGridTextColumn.CellStyle>
                 </DataGridTextColumn>
                 <DataGridTextColumn Header="2月" Width="70" Binding="{Binding M2}" IsReadOnly="True">
                     <DataGridTextColumn.ElementStyle>
@@ -79,6 +92,15 @@
                             </Style.Triggers>
                         </Style>
                     </DataGridTextColumn.ElementStyle>
+                    <DataGridTextColumn.CellStyle>
+                        <Style TargetType="DataGridCell">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding M2, Converter={StaticResource ZeroChk}}" Value="True">
+                                    <Setter Property="Background" Value="#E8E8E8"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </DataGridTextColumn.CellStyle>
                 </DataGridTextColumn>
                 <DataGridTextColumn Header="3月" Width="70" Binding="{Binding M3}" IsReadOnly="True">
                     <DataGridTextColumn.ElementStyle>
@@ -92,6 +114,15 @@
                             </Style.Triggers>
                         </Style>
                     </DataGridTextColumn.ElementStyle>
+                    <DataGridTextColumn.CellStyle>
+                        <Style TargetType="DataGridCell">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding M3, Converter={StaticResource ZeroChk}}" Value="True">
+                                    <Setter Property="Background" Value="#E8E8E8"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </DataGridTextColumn.CellStyle>
                 </DataGridTextColumn>
                 <DataGridTextColumn Header="4月" Width="70" Binding="{Binding M4}" IsReadOnly="True">
                     <DataGridTextColumn.ElementStyle>
@@ -105,6 +136,15 @@
                             </Style.Triggers>
                         </Style>
                     </DataGridTextColumn.ElementStyle>
+                    <DataGridTextColumn.CellStyle>
+                        <Style TargetType="DataGridCell">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding M4, Converter={StaticResource ZeroChk}}" Value="True">
+                                    <Setter Property="Background" Value="#E8E8E8"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </DataGridTextColumn.CellStyle>
                 </DataGridTextColumn>
                 <DataGridTextColumn Header="5月" Width="70" Binding="{Binding M5}" IsReadOnly="True">
                     <DataGridTextColumn.ElementStyle>
@@ -118,6 +158,15 @@
                             </Style.Triggers>
                         </Style>
                     </DataGridTextColumn.ElementStyle>
+                    <DataGridTextColumn.CellStyle>
+                        <Style TargetType="DataGridCell">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding M5, Converter={StaticResource ZeroChk}}" Value="True">
+                                    <Setter Property="Background" Value="#E8E8E8"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </DataGridTextColumn.CellStyle>
                 </DataGridTextColumn>
                 <DataGridTextColumn Header="6月" Width="70" Binding="{Binding M6}" IsReadOnly="True">
                     <DataGridTextColumn.ElementStyle>
@@ -131,6 +180,15 @@
                             </Style.Triggers>
                         </Style>
                     </DataGridTextColumn.ElementStyle>
+                    <DataGridTextColumn.CellStyle>
+                        <Style TargetType="DataGridCell">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding M6, Converter={StaticResource ZeroChk}}" Value="True">
+                                    <Setter Property="Background" Value="#E8E8E8"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </DataGridTextColumn.CellStyle>
                 </DataGridTextColumn>
                 <DataGridTextColumn Header="7月" Width="70" Binding="{Binding M7}" IsReadOnly="True">
                     <DataGridTextColumn.ElementStyle>
@@ -144,6 +202,15 @@
                             </Style.Triggers>
                         </Style>
                     </DataGridTextColumn.ElementStyle>
+                    <DataGridTextColumn.CellStyle>
+                        <Style TargetType="DataGridCell">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding M7, Converter={StaticResource ZeroChk}}" Value="True">
+                                    <Setter Property="Background" Value="#E8E8E8"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </DataGridTextColumn.CellStyle>
                 </DataGridTextColumn>
                 <DataGridTextColumn Header="8月" Width="70" Binding="{Binding M8}" IsReadOnly="True">
                     <DataGridTextColumn.ElementStyle>
@@ -157,6 +224,15 @@
                             </Style.Triggers>
                         </Style>
                     </DataGridTextColumn.ElementStyle>
+                    <DataGridTextColumn.CellStyle>
+                        <Style TargetType="DataGridCell">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding M8, Converter={StaticResource ZeroChk}}" Value="True">
+                                    <Setter Property="Background" Value="#E8E8E8"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </DataGridTextColumn.CellStyle>
                 </DataGridTextColumn>
                 <DataGridTextColumn Header="9月" Width="70" Binding="{Binding M9}" IsReadOnly="True">
                     <DataGridTextColumn.ElementStyle>
@@ -170,6 +246,15 @@
                             </Style.Triggers>
                         </Style>
                     </DataGridTextColumn.ElementStyle>
+                    <DataGridTextColumn.CellStyle>
+                        <Style TargetType="DataGridCell">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding M9, Converter={StaticResource ZeroChk}}" Value="True">
+                                    <Setter Property="Background" Value="#E8E8E8"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </DataGridTextColumn.CellStyle>
                 </DataGridTextColumn>
                 <DataGridTextColumn Header="10月" Width="70" Binding="{Binding M10}" IsReadOnly="True">
                     <DataGridTextColumn.ElementStyle>
@@ -183,6 +268,15 @@
                             </Style.Triggers>
                         </Style>
                     </DataGridTextColumn.ElementStyle>
+                    <DataGridTextColumn.CellStyle>
+                        <Style TargetType="DataGridCell">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding M10, Converter={StaticResource ZeroChk}}" Value="True">
+                                    <Setter Property="Background" Value="#E8E8E8"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </DataGridTextColumn.CellStyle>
                 </DataGridTextColumn>
                 <DataGridTextColumn Header="11月" Width="70" Binding="{Binding M11}" IsReadOnly="True">
                     <DataGridTextColumn.ElementStyle>
@@ -196,6 +290,15 @@
                             </Style.Triggers>
                         </Style>
                     </DataGridTextColumn.ElementStyle>
+                    <DataGridTextColumn.CellStyle>
+                        <Style TargetType="DataGridCell">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding M11, Converter={StaticResource ZeroChk}}" Value="True">
+                                    <Setter Property="Background" Value="#E8E8E8"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </DataGridTextColumn.CellStyle>
                 </DataGridTextColumn>
                 <DataGridTextColumn Header="12月" Width="70" Binding="{Binding M12}" IsReadOnly="True">
                     <DataGridTextColumn.ElementStyle>
@@ -209,6 +312,15 @@
                             </Style.Triggers>
                         </Style>
                     </DataGridTextColumn.ElementStyle>
+                    <DataGridTextColumn.CellStyle>
+                        <Style TargetType="DataGridCell">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding M12, Converter={StaticResource ZeroChk}}" Value="True">
+                                    <Setter Property="Background" Value="#E8E8E8"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </DataGridTextColumn.CellStyle>
                 </DataGridTextColumn>
                 <DataGridTextColumn Header="备注" Width="220" Binding="{Binding Note, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                     IsReadOnly="False"/>
