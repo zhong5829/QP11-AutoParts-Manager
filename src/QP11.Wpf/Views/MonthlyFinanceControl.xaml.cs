@@ -218,15 +218,17 @@ public partial class MonthlyFinanceControl : UserControl
         }
 
         // 2) 催账话术（合计单元格触发）
-        var totalCell = cells.FirstOrDefault(c => c.Column?.Header?.ToString() == "合计");
-        if (totalCell != null)
+        // 注意：DataGridCellInfo 是结构体，FirstOrDefault 未命中返回 default 而非 null，
+        // 不能用 != null 判断（CS8073 恒真），否则月份多选会误入本分支后静默返回
+        if (cells.Any(c => c.Column?.Header?.ToString() == "合计"))
         {
             if (cells.Select(c => c.Item).Distinct().Count() > 1)
             {
                 MessageBox.Show("一次只能复制一个客户的账单，请勿跨客户选择", "提示");
                 return;
             }
-            if (totalCell.Item is FinanceRowItem row) CopyReminderCore(row);
+            var totalRow = cells.Select(c => c.Item).OfType<FinanceRowItem>().FirstOrDefault();
+            if (totalRow != null) CopyReminderCore(totalRow);
             return;
         }
 
