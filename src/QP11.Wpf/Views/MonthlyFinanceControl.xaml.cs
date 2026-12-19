@@ -69,13 +69,15 @@ public partial class MonthlyFinanceControl : UserControl
         {
             txtStats.Text = "正在查询...";
             var rows = await _service.GetMonthlyFinanceAsync(_year, Category);
-            // 虹梅月结：按名称里的"N区"+"M号"从小到大排序（4区1号 < 4区8号 < 5区1号），
-            // 没有区号的排最后；其他分类按拼音首字母
+            // 虹梅月结：与 WPS 表自定义排序一致——
+            // ① 分类（名称含"N区"=有区号 → 名称含"二期"=二期客户 → 其余=无区号）
+            // ② 区号升序 ③ 号升序 ④ 客户名称；其他分类按拼音首字母
             if (Category == QP11.Core.Constants.ClientCategory.HongMei)
             {
                 rows = rows
                     .Select(r => new { Row = r, Zone = ExtractZoneHao(r.Name) })
-                    .OrderBy(x => x.Zone.Zone ?? int.MaxValue)
+                    .OrderBy(x => ClassRankHongMei(x.Row.Name, x.Zone.Zone != null))
+                    .ThenBy(x => x.Zone.Zone ?? int.MaxValue)
                     .ThenBy(x => x.Zone.Hao ?? int.MaxValue)
                     .ThenBy(x => x.Row.Name, StringComparer.Ordinal)
                     .Select(x => x.Row)
@@ -410,6 +412,17 @@ public partial class MonthlyFinanceControl : UserControl
     /// </summary>
     private static string CellText(decimal value, int month, int year)
         => year == DateTime.Now.Year && month == DateTime.Now.Month ? "待统计" : value.ToString("N0");
+
+    /// <summary>
+    /// 虹梅月结第一级排序键（对应 WPS 表"分类"列的自定义次序：有区号 → 二期客户 → 无区号）。
+    /// 二期判定优先：名称含"二期"=二期客户(1)，无论有无区号；其余含"N区"=有区号(0)；其余=无区号(2)
+    /// </summary>
+    private static int ClassRankHongMei(string? name, bool hasZone)
+    {
+        var n = name ?? "";
+        if (n.Contains("二期", StringComparison.Ordinal)) return 1;
+        return hasZone ? 0 : 2;
+    }
 
     /// <summary>从客户名称提取园区"区号+号"（"虹梅阁致24区6号"→(24,6)；"4区1号"→(4,1)；无"N区"返回 (null,null)）</summary>
     private static (int? Zone, int? Hao) ExtractZoneHao(string? name)
