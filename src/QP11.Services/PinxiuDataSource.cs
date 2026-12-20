@@ -287,7 +287,7 @@ public class PinxiuDataSource : IVinDataSource
 
     #region IVinDataSource 实现
 
-    public async Task<bool> SendSmsAsync(string phone, CancellationToken ct = default)
+    public async Task<bool> SendSmsAsync(string phone, CancellationToken ct = default, string? captcha = null)
     {
         try
         {

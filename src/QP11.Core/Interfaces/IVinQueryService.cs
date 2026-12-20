@@ -8,8 +8,8 @@ namespace QP11.Core.Interfaces;
 /// <summary>VIN查询服务接口 — 多数据源VIN解码与配件查询</summary>
 public interface IVinQueryService
 {
-    /// <summary>发送短信验证码</summary>
-    Task<bool> SendSmsAsync(string phone, CancellationToken ct = default);
+    /// <summary>发送短信验证码（captcha：部分数据源需先过人机验证码，传入验证 token）</summary>
+    Task<bool> SendSmsAsync(string phone, CancellationToken ct = default, string? captcha = null);
 
     /// <summary>短信验证码登录，返回是否成功</summary>
     Task<bool> LoginAsync(string phone, string smsCode, CancellationToken ct = default);
@@ -35,8 +35,8 @@ public interface IVinQueryService
     /// <summary>获取已登录的数据源列表</summary>
     List<IVinDataSource> GetLoggedInSources();
 
-    /// <summary>指定数据源发送短信验证码</summary>
-    Task<bool> SendSourceSmsAsync(string sourceName, string phone, CancellationToken ct = default);
+    /// <summary>指定数据源发送短信验证码（captcha：部分数据源需先过人机验证码，传入验证 token）</summary>
+    Task<bool> SendSourceSmsAsync(string sourceName, string phone, CancellationToken ct = default, string? captcha = null);
 
     /// <summary>指定数据源登录</summary>
     Task<bool> LoginSourceAsync(string sourceName, string phone, string smsCode, CancellationToken ct = default);

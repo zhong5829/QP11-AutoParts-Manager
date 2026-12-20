@@ -475,6 +475,18 @@
                     <!-- 车架号信息两行（仅 VIN 查询结果时显示，代码填充）：第一行 VIN+品牌车型年款，第二行 发动机/排量/底盘号/驱动/变速箱 -->
                     <TextBlock x:Name="txtPartListVin" FontSize="13" Margin="0,0,0,2" Visibility="Collapsed" TextWrapping="Wrap"/>
                     <TextBlock x:Name="txtPartListVehicle" FontSize="12" Margin="0,0,0,4" Visibility="Collapsed" TextWrapping="Wrap"/>
+                    <!-- 数据源标签栏：配达丰（318car+品秀）/ 宜配网，位于车型信息下方，默认展示配达丰 -->
+                    <Border x:Name="partGroupTabBar" Visibility="Collapsed" Margin="0,4,0,6" Padding="2,3"
+                            Background="#F2F4F7" CornerRadius="4" HorizontalAlignment="Left">
+                        <StackPanel Orientation="Horizontal">
+                            <Button x:Name="btnTabDafeng" Content="配达丰" Tag="配达丰" Click="PartGroupTab_Click"
+                                    FontSize="12" Padding="14,4" BorderThickness="0" Cursor="Hand"
+                                    Background="#2196F3" Foreground="White" FontWeight="Bold"/>
+                            <Button x:Name="btnTabYiparts" Content="宜配网" Tag="宜配网" Click="PartGroupTab_Click"
+                                    FontSize="12" Padding="14,4" Margin="4,0,0,0" BorderThickness="0" Cursor="Hand"
+                                    Background="Transparent" Foreground="#555555"/>
+                        </StackPanel>
+                    </Border>
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/>
@@ -505,10 +517,28 @@
                              BorderThickness="0" FontSize="12" Padding="2"/>
                 </Border>
 
-                <!-- 右侧配件列表 -->
-                <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto" Padding="6">
-                    <ItemsControl x:Name="icPartItems">
-                        <ItemsControl.ItemTemplate>
+                <!-- 右侧配件列表（ListBox + 虚拟化：只创建可视行容器，切换标签/分类不再卡顿） -->
+                <ListBox x:Name="icPartItems" Grid.Column="1" BorderThickness="0" Background="Transparent" Padding="6"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         ScrollViewer.VerticalScrollBarVisibility="Auto"
+                         VirtualizingPanel.IsVirtualizing="True"
+                         VirtualizingPanel.VirtualizationMode="Recycling">
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="ListBoxItem">
+                            <Setter Property="Padding" Value="0"/>
+                            <Setter Property="Margin" Value="0"/>
+                            <Setter Property="Focusable" Value="False"/>
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="ListBoxItem">
+                                        <ContentPresenter/>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                    </ListBox.ItemContainerStyle>
+                    <ListBox.ItemTemplate>
                             <DataTemplate>
                                 <Border CornerRadius="6" Margin="0,3">
                                     <Border.Style>
@@ -642,9 +672,8 @@
                                     </StackPanel>
                                 </Border>
                             </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-                </ScrollViewer>
+                    </ListBox.ItemTemplate>
+                </ListBox>
             </Grid>
         </Grid>
     </Grid>

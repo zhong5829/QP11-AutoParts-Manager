@@ -57,7 +57,7 @@ public class CompositeVinQueryService : IVinQueryService
     }
 
     /// <summary>向所有未登录数据源发送短信验证码，任一成功即返回true</summary>
-    public async Task<bool> SendSmsAsync(string phone, CancellationToken ct = default)
+    public async Task<bool> SendSmsAsync(string phone, CancellationToken ct = default, string? captcha = null)
     {
         var targets = _sources.Where(s => !s.IsLoggedIn).ToList();
         if (targets.Count == 0)
@@ -78,8 +78,8 @@ public class CompositeVinQueryService : IVinQueryService
         return anySuccess;
     }
 
-    /// <summary>指定数据源发送短信验证码</summary>
-    public async Task<bool> SendSourceSmsAsync(string sourceName, string phone, CancellationToken ct = default)
+    /// <summary>指定数据源发送短信验证码（captcha：需过人机验证码的数据源传入验证 token）</summary>
+    public async Task<bool> SendSourceSmsAsync(string sourceName, string phone, CancellationToken ct = default, string? captcha = null)
     {
         var source = _sources.FirstOrDefault(s =>
             string.Equals(s.SourceName, sourceName, StringComparison.OrdinalIgnoreCase));
@@ -88,7 +88,7 @@ public class CompositeVinQueryService : IVinQueryService
             throw new ArgumentException($"未找到数据源: {sourceName}，可用数据源: {string.Join(", ", _sources.Select(s => s.SourceName))}", nameof(sourceName));
 
         Log.Information("向数据源 {Source} 发送短信验证码", sourceName);
-        return await source.SendSmsAsync(phone, ct);
+        return await source.SendSmsAsync(phone, ct, captcha);
     }
 
     /// <summary>使用相同手机号/验证码登录所有未登录数据源，任一成功即返回true</summary>

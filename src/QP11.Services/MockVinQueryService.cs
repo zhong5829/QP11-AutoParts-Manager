@@ -16,7 +16,7 @@ public class MockVinQueryService : IVinQueryService, IVinDataSource
     public DateTime? GetTokenExpiryTime() => null;
     public event EventHandler? SourceStatusChanged { add { } remove { } }
 
-    public Task<bool> SendSmsAsync(string phone, CancellationToken ct = default)
+    public Task<bool> SendSmsAsync(string phone, CancellationToken ct = default, string? captcha = null)
     {
         // Mock: 始终返回成功
         return Task.FromResult(true);
@@ -198,7 +198,7 @@ public class MockVinQueryService : IVinQueryService, IVinDataSource
     public List<IVinDataSource> GetLoggedInSources() => _loggedIn ? [this] : [];
     public List<IVinDataSource> GetAllSources() => [this];
     public Task StartupRefreshAsync() => Task.CompletedTask;
-    public Task<bool> SendSourceSmsAsync(string sourceName, string phone, CancellationToken ct = default)
+    public Task<bool> SendSourceSmsAsync(string sourceName, string phone, CancellationToken ct = default, string? captcha = null)
         => Task.FromResult(true);
     public Task<bool> LoginSourceAsync(string sourceName, string phone, string smsCode, CancellationToken ct = default)
     { _loggedIn = true; return Task.FromResult(true); }

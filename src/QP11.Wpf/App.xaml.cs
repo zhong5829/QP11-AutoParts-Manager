@@ -169,12 +169,15 @@ public partial class App : Application
                     services.AddSingleton<IVinDataSource>(_ => new PinxiuDataSource(vinHttpClient, configuration));
                 }
 
-                // 注册组合服务
+                // 注册组合服务（配达丰 = 318car + 品秀）
                 services.AddSingleton<IVinQueryService>(sp =>
                 {
                     var sources = sp.GetServices<IVinDataSource>().ToList();
                     return new CompositeVinQueryService(sources);
                 });
+
+                // 注册宜配网数据源（独立于配达丰组合，不参与 Composite 合并）
+                services.AddSingleton<YipartsDataSource>(_ => new YipartsDataSource(vinHttpClient, configuration));
             }
 
             // 无接口的服务 - 直接注册

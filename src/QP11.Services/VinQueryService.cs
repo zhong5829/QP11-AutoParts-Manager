@@ -283,7 +283,7 @@ public class VinQueryService : IVinDataSource
         return null;
     }
 
-    public async Task<bool> SendSmsAsync(string phone, CancellationToken ct = default)
+    public async Task<bool> SendSmsAsync(string phone, CancellationToken ct = default, string? captcha = null)
     {
         var url = $"{ApiBase}/app/sms/sendSms?phone={Uri.EscapeDataString(phone)}";
         var response = await _httpClient.GetAsync(url, ct);

@@ -31,7 +31,28 @@ public class VinChatMessage : INotifyPropertyChanged
         set { _text = value; OnPropertyChanged(); OnPropertyChanged(nameof(HasText)); }
     }
     public VinDecodeResult? VehicleInfo { get; set; }
+    /// <summary>配达丰（318car + 品秀）配件分类</summary>
     public List<VinPartCategoryGroup>? PartCategories { get; set; }
+    private List<VinPartCategoryGroup>? _yipartsCategories;
+    /// <summary>宜配网配件分类（中国品牌 + 传动系统/转向系统/前后桥；后台加载完成后回填）</summary>
+    public List<VinPartCategoryGroup>? YipartsCategories
+    {
+        get => _yipartsCategories;
+        set
+        {
+            _yipartsCategories = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(PartCount));
+            OnPropertyChanged(nameof(MatchedCount));
+        }
+    }
+    private bool _yipartsLoading;
+    /// <summary>宜配网配件是否仍在后台加载</summary>
+    public bool YipartsLoading
+    {
+        get => _yipartsLoading;
+        set { _yipartsLoading = value; OnPropertyChanged(); }
+    }
     public VinPartCard? ExpandedCard { get; set; }
     public string? Vin { get; set; }
 
@@ -48,8 +69,10 @@ public class VinChatMessage : INotifyPropertyChanged
     public bool HasText => !string.IsNullOrEmpty(Text);
     public bool HasImagePreview => ImagePreview is not null;
 
-    public int PartCount => PartCategories?.SelectMany(c => c.Products).Count() ?? 0;
-    public int MatchedCount => PartCategories?.SelectMany(c => c.Products).Count(p => p.IsLocalMatched) ?? 0;
+    public int PartCount => (PartCategories?.SelectMany(c => c.Products).Count() ?? 0)
+        + (YipartsCategories?.SelectMany(c => c.Products).Count() ?? 0);
+    public int MatchedCount => (PartCategories?.SelectMany(c => c.Products).Count(p => p.IsLocalMatched) ?? 0)
+        + (YipartsCategories?.SelectMany(c => c.Products).Count(p => p.IsLocalMatched) ?? 0);
 
     /// <summary>配件汇总卡片标题（编号搜索与VIN适配区分显示）</summary>
     public string SummaryTitle => string.IsNullOrEmpty(SearchKeyword) ? "配件适配结果" : $"编号搜索：{SearchKeyword}";
@@ -89,10 +112,23 @@ public partial class VinQueryWindow : Window, INotifyPropertyChanged
     private readonly IVinQueryService _vinService;
     private readonly IVinLocalMatchService _localMatchService;
     private readonly MainWindow _mainWindow;
+    /// <summary>宜配网数据源（独立于配达丰组合，不参与 Composite 合并）</summary>
+    private readonly YipartsDataSource? _yiparts;
 
     // 配件列表视图状态
     private bool _isShowingPartList;
     private List<VinPartCategoryGroup>? _currentPartCategories;
+    private List<VinPartCategoryGroup> _displayedDafengCategories = [];
+    private List<VinPartCategoryGroup> _displayedYipartsCategories = [];
+    // 每个标签的左侧分类项（含“全部”）与右侧显示列表按分类缓存，切换标签/分类时避免重复构建
+    private List<VinCategoryNavItem> _dafengNavItems = [];
+    private List<VinCategoryNavItem> _yipartsNavItems = [];
+    private readonly Dictionary<VinCategoryNavItem, List<VinPartCard>> _displayListCache = [];
+    private string _activePartGroup = GroupDafeng;
+    // 当前适配页展示的是哪条结果消息 / 宜配网是否仍在后台加载（用于后台加载完成后定向刷新）
+    private VinChatMessage? _displayedMessage;
+    private bool _displayedYipartsLoading;
+    private const string GroupDafeng = "配达丰";
 
     // 登录相关
     private bool _isLoggedIn;
@@ -141,6 +177,7 @@ public partial class VinQueryWindow : Window, INotifyPropertyChanged
         _vinService = vinService;
         _localMatchService = localMatchService;
         _mainWindow = mainWindow;
+        _yiparts = App.ServiceProvider.GetService<YipartsDataSource>();
 
         InitializeSourceLoginItems();
         _vinService.SourceStatusChanged += OnSourceStatusChanged;
@@ -151,12 +188,26 @@ public partial class VinQueryWindow : Window, INotifyPropertyChanged
 
     private async void VinQueryWindow_Loaded(object sender, RoutedEventArgs e)
     {
-        await _vinService.StartupRefreshAsync();
+        var refreshTasks = new List<Task> { _vinService.StartupRefreshAsync() };
+        if (_yiparts != null) refreshTasks.Add(_yiparts.StartupRefreshAsync());
+        await Task.WhenAll(refreshTasks);
         RefreshSourceLoginStatus();
 
         if (IsLoggedIn)
             txtVinInput.Focus();
     }
+
+    /// <summary>全部数据源：配达丰（318car+品秀，来自组合服务）+ 宜配网</summary>
+    private List<IVinDataSource> GetAllSourcesCombined()
+    {
+        var list = _vinService.GetAllSources();
+        if (_yiparts != null && !list.Any(s => s.SourceName == _yiparts.SourceName))
+            list.Add(_yiparts);
+        return list;
+    }
+
+    private List<IVinDataSource> GetLoggedInSourcesCombined()
+        => GetAllSourcesCombined().Where(s => s.IsLoggedIn).ToList();
 
     #region 登录
 
@@ -167,8 +218,8 @@ public partial class VinQueryWindow : Window, INotifyPropertyChanged
 
     private void RefreshSourceLoginStatus()
     {
-        var allSources = _vinService.GetAllSources();
-        var loggedInSources = _vinService.GetLoggedInSources();
+        var allSources = GetAllSourcesCombined();
+        var loggedInSources = GetLoggedInSourcesCombined();
         var loggedInNames = loggedInSources.Select(s => s.SourceName).ToHashSet();
 
         foreach (var item in _sourceLoginItems)
@@ -226,24 +277,17 @@ public partial class VinQueryWindow : Window, INotifyPropertyChanged
     private void InitializeSourceLoginItems()
     {
         _sourceLoginItems.Clear();
-        var loggedInSources = _vinService.GetLoggedInSources();
-        var loggedInNames = loggedInSources.Select(s => s.SourceName).ToHashSet();
+        var loggedInNames = GetLoggedInSourcesCombined().Select(s => s.SourceName).ToHashSet();
         var lastPhone = LoadLastPhone();
 
-        _sourceLoginItems.Add(new VinSourceLoginItem
-        {
-            SourceName = "318car",
-            Phone = lastPhone,
-            IsSourceLoggedIn = loggedInNames.Contains("318car")
-        });
-
-        if (_vinService is CompositeVinQueryService composite)
+        // 登录项与实际数据源一致：318car、品秀（配达丰组合）+ 宜配网
+        foreach (var src in GetAllSourcesCombined())
         {
             _sourceLoginItems.Add(new VinSourceLoginItem
             {
-                SourceName = "品秀",
+                SourceName = src.SourceName,
                 Phone = lastPhone,
-                IsSourceLoggedIn = loggedInNames.Contains("品秀")
+                IsSourceLoggedIn = loggedInNames.Contains(src.SourceName)
             });
         }
 
@@ -269,8 +313,32 @@ public partial class VinQueryWindow : Window, INotifyPropertyChanged
 
             try
             {
-                var ok = await _vinService.SendSourceSmsAsync(item.SourceName, item.Phone);
-                item.LoginStatus = ok ? "验证码已发送" : "发送失败";
+                bool ok;
+                string? err = null;
+                if (string.Equals(item.SourceName, YipartsDataSource.YipartsSourceName, StringComparison.Ordinal))
+                {
+                    if (_yiparts == null)
+                    {
+                        item.LoginStatus = "宜配网数据源未启用";
+                        return;
+                    }
+                    // 宜配网发短信前需先过顶象滑块验证码（人工滑动）
+                    var captchaToken = YipartsCaptchaWindow.ShowAndGetToken(this);
+                    if (string.IsNullOrEmpty(captchaToken))
+                    {
+                        item.LoginStatus = "";
+                        return;
+                    }
+                    item.LoginStatus = "发送中...";
+                    item.OnPropertyChanged(nameof(item.LoginStatus));
+                    ok = await _yiparts.SendSmsAsync(item.Phone, CancellationToken.None, captchaToken);
+                    err = _yiparts.LastError;
+                }
+                else
+                {
+                    ok = await _vinService.SendSourceSmsAsync(item.SourceName, item.Phone);
+                }
+                item.LoginStatus = ok ? "验证码已发送" : (string.IsNullOrEmpty(err) ? "发送失败" : err!);
                 if (ok)
                 {
                     SaveLastPhone(item.Phone);
@@ -317,7 +385,10 @@ public partial class VinQueryWindow : Window, INotifyPropertyChanged
 
             try
             {
-                var ok = await _vinService.LoginSourceAsync(item.SourceName, item.Phone, item.SmsCode);
+                var isYiparts = string.Equals(item.SourceName, YipartsDataSource.YipartsSourceName, StringComparison.Ordinal);
+                var ok = isYiparts
+                    ? (_yiparts != null && await _yiparts.LoginAsync(item.Phone, item.SmsCode))
+                    : await _vinService.LoginSourceAsync(item.SourceName, item.Phone, item.SmsCode);
                 if (ok)
                 {
                     item.IsSourceLoggedIn = true;
@@ -346,7 +417,9 @@ public partial class VinQueryWindow : Window, INotifyPropertyChanged
                 }
                 else
                 {
-                    item.LoginStatus = "登录失败，请检查验证码";
+                    var yErr = string.Equals(item.SourceName, YipartsDataSource.YipartsSourceName, StringComparison.Ordinal)
+                        ? _yiparts?.LastError : null;
+                    item.LoginStatus = string.IsNullOrEmpty(yErr) ? "登录失败，请检查验证码" : $"登录失败：{yErr}";
                 }
             }
             catch (Exception ex)
@@ -369,7 +442,10 @@ public partial class VinQueryWindow : Window, INotifyPropertyChanged
 
     private void VehicleCard_CopyInfo(object sender, RoutedEventArgs e)
     {
-        if (_currentVehicleInfo is not VinDecodeResult v || string.IsNullOrEmpty(v.Brand)) return;
+        // 取右键所在气泡消息自带的车型信息，不能用 _currentVehicleInfo（最后一次查询——
+        // 连续查了多个车架号后，在旧结果卡片上复制会变成最新车架号的解析结果）
+        var msg = (sender as FrameworkElement)?.DataContext as VinChatMessage;
+        if (msg?.VehicleInfo is not VinDecodeResult v || string.IsNullOrEmpty(v.Brand)) return;
         var lines = new List<string>();
         if (!string.IsNullOrEmpty(v.Vin)) lines.Add($"车架号: {v.Vin}");
         if (!string.IsNullOrEmpty(v.Brand) || !string.IsNullOrEmpty(v.Series))
@@ -668,8 +744,9 @@ public partial class VinQueryWindow : Window, INotifyPropertyChanged
         IsQuerying = true;
         try
         {
-            var loggedInSources = _vinService.GetLoggedInSources();
-            if (loggedInSources.Count == 0)
+            var dafengLoggedIn = _vinService.GetLoggedInSources();
+            var yipartsLoggedIn = _yiparts != null && _yiparts.IsLoggedIn;
+            if (dafengLoggedIn.Count == 0 && !yipartsLoggedIn)
             {
                 Messages.Add(new VinChatMessage { IsUser = false, Text = "数据源Token已失效，请重新登录后再查询" });
                 RefreshSourceLoginStatus();
@@ -678,19 +755,37 @@ public partial class VinQueryWindow : Window, INotifyPropertyChanged
                 return;
             }
 
-            // Step 1: VIN解码
-            var vehicleInfo = await _vinService.DecodeVinAsync(vin);
+            // Step 1: 并行 VIN 解码（配达丰=318car+品秀；宜配网单独解码，互不阻塞）
+            var dafengDecodeTask = dafengLoggedIn.Count > 0
+                ? _vinService.DecodeVinAsync(vin)
+                : Task.FromResult<VinDecodeResult?>(null);
+            var yipartsDecodeTask = yipartsLoggedIn
+                ? _yiparts!.DecodeVinAsync(vin)
+                : Task.FromResult<VinDecodeResult?>(null);
+
+            // 配达丰优先：先等配达丰解码，拿到车型立即查配达丰配件；宜配网在后台继续，不拖慢出结果
+            VinDecodeResult? dafengVehicle = null;
+            if (dafengLoggedIn.Count > 0)
+                dafengVehicle = await dafengDecodeTask;
+
+            VinDecodeResult? yipartsVehicle = null;
+            if (dafengVehicle == null && yipartsLoggedIn)
+                yipartsVehicle = await yipartsDecodeTask;
+
+            // 车型信息优先取配达丰解码结果，配达丰未登录/失败时用宜配网解码结果
+            var vehicleInfo = dafengVehicle ?? yipartsVehicle;
             if (vehicleInfo == null)
             {
-                var stillLoggedIn = _vinService.GetLoggedInSources();
-                if (stillLoggedIn.Count == 0)
+                if (dafengLoggedIn.Count > 0 && _vinService.GetLoggedInSources().Count == 0 && !yipartsLoggedIn)
                 {
                     Messages.Add(new VinChatMessage { IsUser = false, Text = "数据源Token已失效，请重新登录后再查询" });
                     RefreshSourceLoginStatus();
                 }
                 else
                 {
-                    Messages.Add(new VinChatMessage { IsUser = false, Text = "VIN解码失败，未找到车型信息" });
+                    var yErr = yipartsLoggedIn ? _yiparts?.LastError : null;
+                    var errText = string.IsNullOrEmpty(yErr) ? "" : $"（宜配网：{yErr}）";
+                    Messages.Add(new VinChatMessage { IsUser = false, Text = "VIN解码失败，未找到车型信息" + errText });
                 }
                 SyncPartListViewAfterQuery(null);
                 ScrollToBottom();
@@ -702,10 +797,11 @@ public partial class VinQueryWindow : Window, INotifyPropertyChanged
             _currentVin = vin;
             _currentVehicleInfo = vehicleInfo;
 
-            // Step 2: 获取适配配件（自动加载所有页）
-            var firstPage = await _vinService.GetPartCardsAsync(vin, vehicleInfo, 1);
-
-            if (firstPage == null && _vinService.GetLoggedInSources().Count == 0)
+            // Step 2: 配达丰配件（按原流程加载全部分页）
+            var dafengCategories = dafengVehicle != null
+                ? await LoadDafengPartsAsync(vin, dafengVehicle)
+                : [];
+            if (dafengVehicle != null && dafengCategories.Count == 0 && _vinService.GetLoggedInSources().Count == 0)
             {
                 Messages.Add(new VinChatMessage { IsUser = false, Text = "数据源Token已失效，请重新登录后再查询" });
                 RefreshSourceLoginStatus();
@@ -714,52 +810,40 @@ public partial class VinQueryWindow : Window, INotifyPropertyChanged
                 return;
             }
 
-            var allCategories = firstPage?.Categories ?? [];
-
-            if (firstPage != null && firstPage.Current < firstPage.Pages)
+            // Step 3: 匹配本地库存（仅配达丰做本地库存匹配；宜配网数据不做本地库存匹配）
+            if (dafengCategories.Count > 0)
             {
-                for (int page = 2; page <= firstPage.Pages; page++)
-                {
-                    var nextPage = await _vinService.GetPartCardsAsync(vin, vehicleInfo, page);
-                    if (nextPage == null) break;
-                    foreach (var cat in nextPage.Categories)
-                    {
-                        var existing = allCategories.FirstOrDefault(c => c.TenantCategoryId == cat.TenantCategoryId);
-                        if (existing != null)
-                            existing.Products.AddRange(cat.Products);
-                        else
-                            allCategories.Add(cat);
-                    }
-                }
+                await _localMatchService.EnrichWithLocalDataAsync(
+                    dafengCategories.SelectMany(c => c.Products), dafengVehicle ?? vehicleInfo);
             }
 
-            // 分类合并展示（转向拉杆球头/控制臂/恒稳减震器总成/四川减震器），本地匹配不受影响
-            allCategories = MergeDisplayCategories(allCategories);
-
-            // Step 3: 匹配本地库存（委托给VinLocalMatchService）
-            if (allCategories.Count > 0)
-            {
-                await _localMatchService.EnrichWithLocalDataAsync(allCategories.SelectMany(c => c.Products), vehicleInfo);
-            }
-
-            // Step 4: 添加系统消息气泡
+            // Step 4: 先展示配达丰结果（与改造前同样的出结果速度）；宜配网在后台加载，完成后回填
+            var yipartsPending = yipartsLoggedIn && _yiparts != null;
             var msg = new VinChatMessage
             {
                 IsUser = false,
                 VehicleInfo = vehicleInfo,
-                PartCategories = allCategories,
+                PartCategories = dafengCategories,
+                YipartsCategories = yipartsPending ? null : [],
+                YipartsLoading = yipartsPending,
                 Vin = vin
             };
             Messages.Add(msg);
-            // 停留在旧结果页时，直接切换到本次查询结果的配件适配列表
-            SyncPartListViewAfterQuery(allCategories);
+            // 停留在旧结果页时，直接切换到本次查询结果的配件适配列表（默认展示配达丰）
+            SyncPartListViewAfterQuery(dafengCategories, null, yipartsPending, msg);
 
-            // Step 5: 检查各数据源错误
+            // Step 5: 检查配达丰各数据源错误
             if (_vinService is CompositeVinQueryService composite && composite.LastQueryErrors.Count > 0)
             {
                 var errorParts = composite.LastQueryErrors.Select(kv => $"【{kv.Key}】{kv.Value}");
                 Messages.Add(new VinChatMessage { IsUser = false, Text = "部分数据源查询异常: " + string.Join("; ", errorParts) });
                 RefreshSourceLoginStatus();
+            }
+
+            if (yipartsPending)
+            {
+                // 后台完成宜配网（解码+配件）后回填消息；不阻塞本次查询结束，也不拖慢配达丰结果
+                _ = CompleteYipartsAsync(vin, msg, yipartsDecodeTask);
             }
         }
         catch (Exception ex)
@@ -772,6 +856,74 @@ public partial class VinQueryWindow : Window, INotifyPropertyChanged
             IsQuerying = false;
             ScrollToBottom();
         }
+    }
+
+    /// <summary>后台完成宜配网解码(如需)+配件加载并回填到对应消息；当前正停留在该消息适配页则刷新宜配网标签</summary>
+    private async Task CompleteYipartsAsync(string vin, VinChatMessage msg, Task<VinDecodeResult?> yipartsDecodeTask)
+    {
+        try
+        {
+            var yVehicle = await yipartsDecodeTask;
+            List<VinPartCategoryGroup> cats = [];
+            if (yVehicle != null && _yiparts != null)
+                cats = await LoadYipartsPartsAsync(vin, yVehicle);
+            var err = yVehicle != null ? _yiparts?.LastError : null;
+
+            msg.YipartsLoading = false;
+            msg.YipartsCategories = cats;
+            if (!string.IsNullOrEmpty(err))
+                Messages.Add(new VinChatMessage { IsUser = false, Text = $"【宜配网】{err}" });
+
+            if (_isShowingPartList && ReferenceEquals(_displayedMessage, msg))
+            {
+                _displayedYipartsCategories = cats;
+                _displayedYipartsLoading = false;
+                _yipartsNavItems = BuildNavItems(_displayedYipartsCategories, showMatched: false);
+                _displayListCache.Clear();
+                // 当前停留在宜配网标签时即时刷新；停留在配达丰标签时用户切过去即可看到
+                if (_activePartGroup == YipartsDataSource.YipartsSourceName)
+                    SelectPartGroup(_activePartGroup);
+            }
+            ScrollToBottom();
+        }
+        catch (Exception ex)
+        {
+            msg.YipartsLoading = false;
+            Messages.Add(new VinChatMessage { IsUser = false, Text = $"【宜配网】查询失败: {ex.Message}" });
+        }
+    }
+    /// <summary>配达丰（318car + 品秀）配件加载：加载全部分页 + 分类合并展示</summary>
+    private async Task<List<VinPartCategoryGroup>> LoadDafengPartsAsync(string vin, VinDecodeResult vehicleInfo)
+    {
+        var firstPage = await _vinService.GetPartCardsAsync(vin, vehicleInfo, 1);
+        if (firstPage == null) return [];
+        var allCategories = firstPage.Categories;
+        if (firstPage.Current < firstPage.Pages)
+        {
+            for (int page = 2; page <= firstPage.Pages; page++)
+            {
+                var nextPage = await _vinService.GetPartCardsAsync(vin, vehicleInfo, page);
+                if (nextPage == null) break;
+                foreach (var cat in nextPage.Categories)
+                {
+                    var existing = allCategories.FirstOrDefault(c => c.TenantCategoryId == cat.TenantCategoryId);
+                    if (existing != null)
+                        existing.Products.AddRange(cat.Products);
+                    else
+                        allCategories.Add(cat);
+                }
+            }
+        }
+        // 分类合并展示（转向拉杆球头/控制臂/恒稳减震器总成/四川减震器），本地匹配不受影响
+        return MergeDisplayCategories(allCategories);
+    }
+
+    /// <summary>宜配网配件加载：中国品牌 + 配件筛选三大分类（接口一次返回全部）</summary>
+    private async Task<List<VinPartCategoryGroup>> LoadYipartsPartsAsync(string vin, VinDecodeResult vehicleInfo)
+    {
+        if (_yiparts == null) return [];
+        var page = await _yiparts.GetPartCardsAsync(vin, vehicleInfo, 1);
+        return page?.Categories ?? [];
     }
 
     /// <summary>按配件编号/型号/名称关键词搜索（不依赖VIN，全库搜索）</summary>
@@ -1142,18 +1294,28 @@ public partial class VinQueryWindow : Window, INotifyPropertyChanged
     {
         if (sender is not FrameworkElement fe) return;
         var msg = fe.DataContext as VinChatMessage;
-        if (msg?.PartCategories == null || msg.PartCategories.Count == 0) return;
+        var hasDafeng = msg?.PartCategories is { Count: > 0 };
+        var hasYiparts = msg?.YipartsCategories is { Count: > 0 };
+        if (msg == null || (!hasDafeng && !hasYiparts && !msg.YipartsLoading)) return;
         // 顶部车架号信息必须取本条消息自带的 VIN/车型，而非 _currentVin（最后一次查询）——
         // 切换车架号后再点旧结果气泡时，二者不一致会导致车型信息张冠李戴
-        ShowPartListView(msg.PartCategories, msg.Vin, msg.VehicleInfo);
+        ShowPartListView(msg.PartCategories ?? [], msg.YipartsCategories ?? [], msg.Vin, msg.VehicleInfo, msg, msg.YipartsLoading);
     }
 
-    private void ShowPartListView(List<VinPartCategoryGroup> categories, string? vin, VinDecodeResult? vehicleInfo)
+    private void ShowPartListView(List<VinPartCategoryGroup> dafengCategories, List<VinPartCategoryGroup> yipartsCategories, string? vin, VinDecodeResult? vehicleInfo, VinChatMessage? message = null, bool yipartsLoading = false)
     {
-        _currentPartCategories = categories;
+        _currentPartCategories = dafengCategories;
         _isShowingPartList = true;
         _displayedVin = vin;
         _displayedVehicleInfo = vehicleInfo;
+        _displayedMessage = message;
+        _displayedYipartsLoading = yipartsLoading;
+        _displayedDafengCategories = dafengCategories ?? [];
+        _displayedYipartsCategories = yipartsCategories ?? [];
+        // 两个标签的分类项与右侧显示列表只构建一次，切换标签时直接复用
+        _displayListCache.Clear();
+        _dafengNavItems = BuildNavItems(_displayedDafengCategories);
+        _yipartsNavItems = BuildNavItems(_displayedYipartsCategories, showMatched: false);
 
         // 顶部完整车架号信息两行（仅 VIN 查询结果时有；编号搜索时 vin 为空则隐藏）
         // 第一行：车架号 + 品牌系列 + 车型 + 年款；第二行：发动机/排量/底盘号/驱动/变速箱
@@ -1209,31 +1371,116 @@ public partial class VinQueryWindow : Window, INotifyPropertyChanged
 
         // 复制按钮仅在 VIN 查询结果页显示（编号搜索无车架号信息可复制）
         btnCopyPartList.Visibility = string.IsNullOrEmpty(vin) ? Visibility.Collapsed : Visibility.Visible;
+        // 配达丰 / 宜配网 标签栏：仅 VIN 查询结果页显示（编号搜索隐藏），默认展示配达丰
+        partGroupTabBar.Visibility = string.IsNullOrEmpty(vin) ? Visibility.Collapsed : Visibility.Visible;
 
-        var all = categories.SelectMany(c => c.Products).ToList();
-        var allMatched = all.Count(p => p.IsLocalMatched);
-
-        lstPartCategories.Items.Clear();
-        lstPartCategories.Items.Add(new VinCategoryNavItem
-        {
-            DisplayName = $"全部 ({allMatched}/{all.Count})",
-            Products = all
-        });
-        foreach (var cat in categories)
-        {
-            var matched = cat.Products.Count(p => p.IsLocalMatched);
-            lstPartCategories.Items.Add(new VinCategoryNavItem
-            {
-                DisplayName = $"{cat.CategoryName} ({matched}/{cat.Products.Count})",
-                Products = cat.Products
-            });
-        }
-        lstPartCategories.SelectedIndex = 0;
-
-        txtPartListSummary.Text = $"共 {all.Count} 个配件，已匹配 {allMatched} 个本地库存";
+        SelectPartGroup(GroupDafeng);
         partListPanel.Visibility = Visibility.Visible;
     }
 
+    /// <summary>按分类列表构建左侧导航项（含"全部"）；showMatched=false 时不显示本地匹配计数（宜配网不做本地匹配）</summary>
+    private static List<VinCategoryNavItem> BuildNavItems(List<VinPartCategoryGroup> categories, bool showMatched = true)
+    {
+        var all = categories.SelectMany(c => c.Products).ToList();
+        var allMatched = all.Count(p => p.IsLocalMatched);
+        var items = new List<VinCategoryNavItem>
+        {
+            new()
+            {
+                DisplayName = showMatched ? $"全部 ({allMatched}/{all.Count})" : $"全部 ({all.Count})",
+                Products = all
+            }
+        };
+        foreach (var cat in categories)
+        {
+            var matched = cat.Products.Count(p => p.IsLocalMatched);
+            items.Add(new VinCategoryNavItem
+            {
+                DisplayName = showMatched
+                    ? $"{cat.CategoryName} ({matched}/{cat.Products.Count})"
+                    : $"{cat.CategoryName} ({cat.Products.Count})",
+                Products = cat.Products
+            });
+        }
+        return items;
+    }
+
+    /// <summary>切换配件适配页数据源标签（配达丰 / 宜配网）：复用预构建的分类项与显示列表，避免重复建视觉树</summary>
+    private void SelectPartGroup(string group)
+    {
+        _activePartGroup = string.Equals(group, YipartsDataSource.YipartsSourceName, StringComparison.Ordinal)
+            ? YipartsDataSource.YipartsSourceName
+            : GroupDafeng;
+        UpdatePartGroupTabStyles();
+
+        var isYiparts = _activePartGroup == YipartsDataSource.YipartsSourceName;
+        var loading = isYiparts && _displayedYipartsLoading;
+        var navItems = loading
+            ? new List<VinCategoryNavItem>()
+            : (isYiparts ? _yipartsNavItems : _dafengNavItems);
+        var all = navItems.Count > 0 ? navItems[0].Products : [];
+
+        if (!ReferenceEquals(lstPartCategories.ItemsSource, navItems))
+            lstPartCategories.ItemsSource = navItems;
+        lstPartCategories.SelectedIndex = 0;
+        // ItemsSource 未变且原本就选中 0 时不会触发 SelectionChanged，这里显式刷新右侧
+        ShowCategoryItems(navItems.Count > 0 ? navItems[0] : null);
+
+        if (loading)
+        {
+            txtPartListSummary.Text = "宜配网正在加载配件...";
+            return;
+        }
+        if (all.Count == 0)
+            txtPartListSummary.Text = isYiparts
+                ? "宜配网暂无配件数据（未登录或该车型无中国品牌配件）"
+                : "配达丰暂无配件数据";
+        else if (isYiparts)
+            txtPartListSummary.Text = $"宜配网 共 {all.Count} 个配件";
+        else
+            txtPartListSummary.Text = $"{_activePartGroup} 共 {all.Count} 个配件，已匹配 {all.Count(p => p.IsLocalMatched)} 个本地库存";
+    }
+
+    /// <summary>右侧显示指定分类的配件列表（按分类缓存显示顺序，避免切换时反复重排）</summary>
+    private void ShowCategoryItems(VinCategoryNavItem? item)
+    {
+        if (item == null)
+        {
+            icPartItems.ItemsSource = null;
+            return;
+        }
+        if (!_displayListCache.TryGetValue(item, out var display))
+        {
+            // DisplayName 形如 "减震器附件 (5/6)"，截掉计数后缀取纯分类名
+            var catName = item.DisplayName;
+            var idx = catName.LastIndexOf(" (");
+            if (idx > 0) catName = catName[..idx];
+            display = BuildPartDisplayList(item.Products, catName);
+            _displayListCache[item] = display;
+        }
+        icPartItems.ItemsSource = display;
+    }
+    private void UpdatePartGroupTabStyles()
+    {
+        void Apply(Button btn, bool active)
+        {
+            btn.Background = active
+                ? new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x21, 0x96, 0xF3))
+                : System.Windows.Media.Brushes.Transparent;
+            btn.Foreground = active
+                ? System.Windows.Media.Brushes.White
+                : new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x55, 0x55, 0x55));
+            btn.FontWeight = active ? FontWeights.Bold : FontWeights.Normal;
+        }
+        Apply(btnTabDafeng, _activePartGroup != YipartsDataSource.YipartsSourceName);
+        Apply(btnTabYiparts, _activePartGroup == YipartsDataSource.YipartsSourceName);
+    }
+
+    private void PartGroupTab_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn && btn.Tag is string group)
+            SelectPartGroup(group);
+    }
     /// <summary>复制按钮：Win32 剪贴板复制车架号信息 + 当前选中分类的配件清单</summary>
     private void BtnCopyPartList_Click(object sender, RoutedEventArgs e)
     {
@@ -1406,12 +1653,12 @@ public partial class VinQueryWindow : Window, INotifyPropertyChanged
     /// 查询结束时同步视图：若窗口正停留在旧的配件适配列表页，先切回聊天视图；
     /// 本次查询有结果时直接进入新结果的配件适配列表，无需手动点返回再找新消息。
     /// </summary>
-    private void SyncPartListViewAfterQuery(List<VinPartCategoryGroup>? categories)
+    private void SyncPartListViewAfterQuery(List<VinPartCategoryGroup>? categories, List<VinPartCategoryGroup>? yipartsCategories = null, bool yipartsLoading = false, VinChatMessage? message = null)
     {
         if (!_isShowingPartList) return;
         BackToChatView();
-        if (categories != null && categories.Count > 0)
-            ShowPartListView(categories, _currentVin, _currentVehicleInfo);
+        if ((categories != null && categories.Count > 0) || (yipartsCategories != null && yipartsCategories.Count > 0) || yipartsLoading)
+            ShowPartListView(categories ?? [], yipartsCategories ?? [], _currentVin, _currentVehicleInfo, message, yipartsLoading);
     }
 
     /// <summary>
@@ -1452,14 +1699,7 @@ public partial class VinQueryWindow : Window, INotifyPropertyChanged
         var item = lstPartCategories.SelectedItems.OfType<VinCategoryNavItem>()
             .LastOrDefault(i => !i.DisplayName.StartsWith("全部"))
             ?? lstPartCategories.SelectedItem as VinCategoryNavItem;
-        if (item != null)
-        {
-            // DisplayName 形如 "减震器附件 (5/6)"，截掉计数后缀取纯分类名
-            var catName = item.DisplayName;
-            var idx = catName.LastIndexOf(" (");
-            if (idx > 0) catName = catName[..idx];
-            icPartItems.ItemsSource = BuildPartDisplayList(item.Products, catName);
-        }
+        ShowCategoryItems(item);
     }
 
     /// <summary>「全部」为独占项：Shift toggle 多选中包含「全部」时自动取消其选中，仅保留具体分类</summary>

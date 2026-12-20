@@ -20,8 +20,8 @@ public interface IVinDataSource
     /// <summary>获取Token预计到期时间（未登录或无法解析时返回null）</summary>
     DateTime? GetTokenExpiryTime();
 
-    /// <summary>发送短信验证码</summary>
-    Task<bool> SendSmsAsync(string phone, CancellationToken ct = default);
+    /// <summary>发送短信验证码（captcha：部分数据源需先过人机验证码，传入验证 token）</summary>
+    Task<bool> SendSmsAsync(string phone, CancellationToken ct = default, string? captcha = null);
 
     /// <summary>短信验证码登录，返回是否成功</summary>
     Task<bool> LoginAsync(string phone, string smsCode, CancellationToken ct = default);
