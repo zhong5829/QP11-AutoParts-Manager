@@ -173,6 +173,7 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
 function closeAllModals() {
   $('partDialog')?.classList.remove('show');
   $('billDetailModal')?.classList.remove('show');
+  $('orderDetailModal')?.classList.remove('show');
   $('clientDropdown')?.classList.remove('show');
 }
 
@@ -290,11 +291,21 @@ function bindEvents() {
   $('dlgPrice').addEventListener('input', onDlgPriceChange);
   $('chkAutoMatch').addEventListener('change', () => { if ($('chkAutoMatch').checked) tryAutoMatchPrice(); });
   $('btnPriceHistory').addEventListener('click', showPriceHistory);
+
+  // 双击销售历史/采购历史行 → 打开整张单据明细（对齐桌面端 DgSellHistory/DgBuyHistory_MouseDoubleClick）
+  $('sellHistoryBody').addEventListener('dblclick', e => {
+    const tr = e.target.closest('tr[data-sn]');
+    if (tr) showOrderDetail('sell', tr.dataset.sn);
+  });
+  $('buyHistoryBody').addEventListener('dblclick', e => {
+    const tr = e.target.closest('tr[data-sn]');
+    if (tr) showOrderDetail('buy', tr.dataset.sn);
+  });
 }
 
 /** 点击弹窗背景关闭弹窗 */
 function bindModalCloseOnBackdrop() {
-  ['partDialog', 'billDetailModal'].forEach(id => {
+  ['partDialog', 'billDetailModal', 'orderDetailModal'].forEach(id => {
     const el = $(id);
     if (!el) return;
     el.addEventListener('click', e => {
@@ -302,7 +313,10 @@ function bindModalCloseOnBackdrop() {
     });
   });
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape') { closeAllModals(); }
+    if (e.key !== 'Escape') return;
+    // 单据明细弹窗叠在配件历史弹窗之上，ESC 一次只关最上层（对齐桌面端分次退出）
+    if ($('orderDetailModal')?.classList.contains('show')) { closeOrderDetail(); return; }
+    closeAllModals();
   });
 }
 
@@ -612,6 +626,7 @@ function openPartDialog(part, readOnly = false, editIndex = -1) {
 
 function closePartDialog() {
   $('partDialog').classList.remove('show');
+  $('orderDetailModal')?.classList.remove('show');
   dlgState.part = null;
 }
 
@@ -724,7 +739,7 @@ async function loadSellHistory() {
     }
 
     tbody.innerHTML = data.map(r =>
-      `<tr><td>${escHtml(r.Sn||'')}</td><td>${(r.Datetime||'').substring(0,10)}</td>` +
+      `<tr data-sn="${escAttr(r.Sn||'')}" title="双击查看单据详情"><td>${escHtml(r.Sn||'')}</td><td>${(r.Datetime||'').substring(0,10)}</td>` +
       `<td>${escHtml(r.ClientName||'')}</td>` +
       `<td style="text-align:right">${r.Amount||0}</td><td style="text-align:right">${fmt(r.Price)}</td>` +
       `<td style="text-align:right">${fmt(r.BillPrice)}</td></tr>`
@@ -749,10 +764,113 @@ async function loadBuyHistory() {
     }
 
     tbody.innerHTML = data.map(r =>
-      `<tr><td>${(r.Datetime||'').substring(0,10)}</td><td>${escHtml(r.SupplierName||'')}</td>` +
+      `<tr data-sn="${escAttr(r.Sn||'')}" title="双击查看单据详情"><td>${(r.Datetime||'').substring(0,10)}</td><td>${escHtml(r.SupplierName||'')}</td>` +
       `<td style="text-align:right">${r.Amount||0}</td><td style="text-align:right">${fmt(r.Inprice)}</td></tr>`
     ).join('');
   } catch(e) { LOG.error('[dlg] 采购历史加载失败', e); }
+}
+
+// ---- 双击历史行查看整张单据明细（对齐桌面端 OrderDetailWindow） ----
+async function showOrderDetail(type, sn) {
+  if (!sn) return;
+  const isSell = type === 'sell';
+  $('orderDetailTitle').textContent = `${isSell ? '销售单详情' : '采购单详情'} - ${sn}`;
+  $('orderDetailBody').innerHTML = '<div class="empty-hint-sm">加载中...</div>';
+  $('orderDetailModal').classList.add('show');
+
+  try {
+    const url = isSell
+      ? API(`/sell/orders/${encodeURIComponent(sn)}`)
+      : API(`/parts/buy-orders/${encodeURIComponent(sn)}`);
+    LOG.info('[orderDetail] 加载单据明细:', url);
+    const res = await authFetch(url);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    renderOrderDetail(type, data);
+  } catch (e) {
+    LOG.error('[orderDetail] 加载失败', e);
+    $('orderDetailBody').innerHTML = '<div class="empty-hint-sm">加载失败，请重试</div>';
+    showToast('获取单据明细失败', 'error');
+  }
+}
+
+function renderOrderDetail(type, data) {
+  const b = data.bill || data;
+  const details = data.details || [];
+  const isSell = type === 'sell';
+
+  // 收款/付款情况汇总（对齐桌面端 OrderDetailWindow）
+  const payParts = [];
+  const addPay = (label, val) => { const n = Number(val) || 0; if (n > 0) payParts.push(`${label}:${fmt(n)}`); };
+  addPay('现金', b.Cash);
+  addPay('支票', b.Checks);
+  addPay('欠款', b.Arrear);
+  addPay('支付宝', b.Zhifubao);
+  addPay('微信', b.Weixin);
+  addPay('运费', b.Yunfei);
+  const payment = payParts.length ? payParts.join('  ') : '无';
+
+  let partner = isSell ? (b.Client || '') : (b.SupplierName || '');
+  // flag=3 为报损单，无真实客户，显示"配件报损"（对齐桌面端）
+  if (isSell && Number(b.Flag) === 3) partner = '配件报损';
+
+  let html = `
+    <div class="bill-detail-head">
+      <bdp><label>单号</label><value>${escHtml(b.Sn)}</value></bdp>
+      <bdp><label>日期</label><value>${escHtml(formatDateTime(b.Datetime))}</value></bdp>
+      <bdp><label>${isSell ? '客户' : '供应商'}</label><value>${escHtml(partner)}</value></bdp>
+      <bdp><label>业务员</label><value>${escHtml(b.Worker || '')}</value></bdp>
+      <bdp><label>操作员</label><value>${escHtml(b.Operator || '')}</value></bdp>
+      <bdp><label>折扣率</label><value>${isSell ? escHtml(b.DiscountRate != null ? String(b.DiscountRate) : '0') : '-'}</value></bdp>
+      <bdp><label>开票总额</label><value>${fmt(isSell ? b.BillTotal : b.Total)}</value></bdp>
+      <bdp style="grid-column:1/-1"><label>${isSell ? '收款情况' : '付款情况'}</label><value>${escHtml(payment)}</value></bdp>`;
+
+  if (!isSell && b.Invoice) {
+    html += `<bdp style="grid-column:1/-1"><label>发票号</label><value>${escHtml(b.Invoice)}</value></bdp>`;
+  }
+  if (b.Memo) {
+    html += `<bdp style="grid-column:1/-1"><label>备注</label><value>${escHtml(b.Memo)}</value></bdp>`;
+  }
+  html += `</div>
+    <div class="table-wrap">
+      <table class="data-table order-detail-tbl">
+        <thead><tr>
+          <th>配件编号</th><th>配件名称</th><th>车型</th><th>数量</th>
+          <th>单价</th><th>成本/进价</th><th>小计</th>
+        </tr></thead>
+        <tbody>`;
+
+  if (details.length === 0) {
+    html += '<tr><td colspan="7" class="empty-hint">无明细</td></tr>';
+  } else {
+    details.forEach(d => {
+      const price = isSell ? d.Price : (d.Price ?? d.Inprice);
+      const cost = isSell ? d.Cb : (d.CostPrice ?? d.Inprice);
+      const subtotal = isSell
+        ? (d.Stotal != null ? d.Stotal : (Number(d.Price) || 0) * (Number(d.Amount) || 0))
+        : (d.Subtotal != null ? d.Subtotal : (Number(price) || 0) * (Number(d.Amount) || 0));
+      html += `<tr>
+        <td>${escHtml(d.Partno || d.PartNo)}</td>
+        <td>${escHtml(d.Name || d.PartName)}</td>
+        <td>${escHtml(d.Cartype || d.CarType)}</td>
+        <td style="text-align:center">${d.Amount ?? 0}</td>
+        <td style="text-align:right">${fmt(price)}</td>
+        <td style="text-align:right">${fmt(cost)}</td>
+        <td style="text-align:right;font-weight:500">${fmt(subtotal)}</td>
+      </tr>`;
+    });
+  }
+
+  html += `</tbody></table></div>
+    <div style="margin-top:12px;text-align:right">
+      <button class="btn btn-sm btn-default" onclick="closeOrderDetail()">关闭</button>
+    </div>`;
+
+  $('orderDetailBody').innerHTML = html;
+}
+
+function closeOrderDetail() {
+  $('orderDetailModal').classList.remove('show');
 }
 
 // ---- 对齐桌面端 TryAutoMatchPriceAsync 第250-276行 ----
@@ -1231,4 +1349,12 @@ function formatDate(d) {
   if (!d) return '-';
   if (typeof d === 'string') return d.slice(0, 10);
   return new Date(d).toISOString().slice(0, 10);
+}
+function formatDateTime(d) {
+  if (!d) return '-';
+  if (typeof d === 'string') return d.replace('T', ' ').slice(0, 19);
+  const dt = new Date(d);
+  const pad = n => String(n).padStart(2, '0');
+  return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ` +
+    `${pad(dt.getHours())}:${pad(dt.getMinutes())}:${pad(dt.getSeconds())}`;
 }

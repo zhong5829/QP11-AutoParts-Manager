@@ -14,7 +14,7 @@
             <StackPanel>
                 <CheckBox x:Name="chkEnabled" Content="启用网络打印（单据与标签均发往打印服务器打印）"
                           Margin="0,0,0,4" Checked="Enabled_Changed" Unchecked="Enabled_Changed"/>
-                <CheckBox x:Name="chkServerMode" Content="本机作为打印服务器（程序启动时自动开启 Web 服务，供其他电脑调用打印）"
+                <CheckBox x:Name="chkServerMode" Content="本机作为打印服务器（软件打开到登录页面时自动开启 Web 服务，供其他电脑调用打印）"
                           Margin="0,0,0,8"
                           ToolTip="打印服务器（USB 直连打印机的那台电脑）勾选此项；仅作为客户端的电脑无需勾选"/>
                 <Grid>

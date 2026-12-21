@@ -264,6 +264,17 @@ body {
 .dlg-tbl td:nth-child(5) { text-align: right; }
 .empty-hint-sm { text-align: center; color: #bbb; padding: 16px 4px; font-size: .78rem; }
 
+/* 历史记录行：双击查看单据明细 */
+.dlg-tbl tbody tr { cursor: pointer; }
+.dlg-tbl tbody tr:hover { background: #e8f0fe; }
+
+/* 单据明细弹窗（叠在配件历史弹窗之上） */
+#orderDetailModal { z-index: 1100; }
+/* 历史双击单据明细单头：标签与值全部左对齐 */
+#orderDetailBody .bill-detail-head bdp { justify-content: flex-start; gap: 8px; align-items: baseline; }
+#orderDetailBody .bill-detail-head bdp label { flex-shrink: 0; }
+#orderDetailBody .bill-detail-head bdp value { text-align: left; white-space: normal; word-break: break-all; }
+
 /* 历史售价按钮 */
 .btn-default { background: #f0f0f0; color: #555; border: 1px solid #ddd; }
 .btn-default:hover { background: #e8e8e8; }
@@ -412,6 +423,14 @@ body {
     gap: 2px 12px; padding: 7px 10px;
   }
   .modal-body .data-table td { padding: 1px 0; gap: 6px; }
+  /* 历史双击明细弹窗内的明细表（7 列：编号/名称/车型/数量/单价/成本进价/小计） */
+  .modal-body .order-detail-tbl td:nth-child(1)::before { content: "编号"; }
+  .modal-body .order-detail-tbl td:nth-child(2)::before { content: "名称"; }
+  .modal-body .order-detail-tbl td:nth-child(3)::before { content: "车型"; }
+  .modal-body .order-detail-tbl td:nth-child(4)::before { content: "数量"; }
+  .modal-body .order-detail-tbl td:nth-child(5)::before { content: "单价"; }
+  .modal-body .order-detail-tbl td:nth-child(6)::before { content: "成本/进价"; }
+  .modal-body .order-detail-tbl td:nth-child(7)::before { content: "小计"; }
   /* 单据详情单头摘要：手机档固定两列，避免逐项纵排过高 */
   .bill-detail-head { grid-template-columns: 1fr 1fr; gap: 6px 12px; }
 }

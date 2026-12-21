@@ -10,6 +10,15 @@
             <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
             <Setter Property="TextWrapping" Value="NoWrap"/>
         </Style>
+        <!-- 单行省略 + 鼠标悬停气泡显示全部内容（配件库存列表备注列） -->
+        <Style x:Key="MemoTooltipCell" TargetType="TextBlock" BasedOn="{StaticResource SingleLineCell}">
+            <Setter Property="ToolTip" Value="{Binding Memo}"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Memo}" Value="">
+                    <Setter Property="ToolTip" Value="{x:Null}"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
         <!-- 数量列编辑框：限制只能输入整数 -->
         <Style x:Key="IntegerEditingCell" TargetType="TextBox">
             <Setter Property="controls:IntegerInputHelper.IsEnabled" Value="True"/>
@@ -118,19 +127,19 @@
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="编号" Width="90" Binding="{Binding PartNo, Converter={StaticResource SingleLineConverter}}" ElementStyle="{StaticResource SingleLineCell}"/>
                         <DataGridTextColumn Header="名称" Width="160" Binding="{Binding Name, Converter={StaticResource SingleLineConverter}}" ElementStyle="{StaticResource SingleLineCell}"/>
-                        <DataGridTextColumn Header="车型" Width="80" Binding="{Binding CarType, Converter={StaticResource SingleLineConverter}}" ElementStyle="{StaticResource SingleLineCell}"/>
-                        <DataGridTextColumn Header="库存" Width="55" Binding="{Binding Amount}">
+                        <DataGridTextColumn Header="车型" Width="210" Binding="{Binding CarType, Converter={StaticResource SingleLineConverter}}" ElementStyle="{StaticResource SingleLineCell}"/>
+                        <DataGridTextColumn Header="库存" Width="35" Binding="{Binding Amount}">
                             <DataGridTextColumn.ElementStyle>
                                 <Style TargetType="TextBlock" BasedOn="{StaticResource SingleLineCell}">
                                     <Setter Property="Foreground" Value="Red"/>
                                 </Style>
                             </DataGridTextColumn.ElementStyle>
                         </DataGridTextColumn>
-                        <DataGridTextColumn Header="零售价" Width="70" Binding="{Binding LsPrice, StringFormat=N2}" ElementStyle="{StaticResource SingleLineCell}"/>
-                        <DataGridTextColumn Header="批发价" Width="70" Binding="{Binding PfPrice, StringFormat=N2}" ElementStyle="{StaticResource SingleLineCell}"/>
+                        <DataGridTextColumn Header="零售价" Width="50" Binding="{Binding LsPrice, StringFormat=N2}" ElementStyle="{StaticResource SingleLineCell}"/>
+                        <DataGridTextColumn Header="批发价" Width="50" Binding="{Binding PfPrice, StringFormat=N2}" ElementStyle="{StaticResource SingleLineCell}"/>
                         <DataGridTextColumn Header="分类" Width="60" Binding="{Binding Class, Converter={StaticResource SingleLineConverter}}" ElementStyle="{StaticResource SingleLineCell}"/>
-                        <DataGridTextColumn Header="仓位" Width="60" Binding="{Binding Place, Converter={StaticResource SingleLineConverter}}" ElementStyle="{StaticResource SingleLineCell}"/>
-                        <DataGridTextColumn Header="备注" Width="*" Binding="{Binding Memo, Converter={StaticResource SingleLineConverter}}" ElementStyle="{StaticResource SingleLineCell}"/>
+                        <DataGridTextColumn Header="仓位" Width="45" Binding="{Binding Place, Converter={StaticResource SingleLineConverter}}" ElementStyle="{StaticResource SingleLineCell}"/>
+                        <DataGridTextColumn Header="备注" Width="*" Binding="{Binding Memo, Converter={StaticResource SingleLineConverter}}" ElementStyle="{StaticResource MemoTooltipCell}"/>
                     </DataGrid.Columns>
                 </DataGrid>
                 <Border Grid.Column="1" BorderBrush="LightGray" BorderThickness="1" Margin="4,0,0,0" Background="#FFF5F5F5">

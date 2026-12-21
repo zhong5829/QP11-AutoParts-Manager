@@ -259,6 +259,76 @@ public class PartsController : ControllerBase
         }
     }
 
+    /// <summary>
+    /// 采购单详情（Web 销售编辑页双击采购历史查看整张采购单）—— 对齐桌面端 OrderDetailWindow.LoadBuyOrder
+    /// </summary>
+    [HttpGet("buy-orders/{sn}")]
+    public async Task<IActionResult> GetBuyOrder(string sn)
+    {
+        try
+        {
+            using var db = await _dbFactory.CreateAsync();
+            var headSql = @"SELECT bill_buy.sn AS Sn,
+                            supplier_infor.name AS SupplierName,
+                            bill_buy.worker AS Worker,
+                            bill_buy.[operator] AS Operator,
+                            bill_buy.invoice AS Invoice,
+                            bill_buy.total AS Total,
+                            bill_buy.cash AS Cash, bill_buy.checks AS Checks, bill_buy.arrear AS Arrear,
+                            bill_buy.zhifubao AS Zhifubao, bill_buy.weixin AS Weixin, bill_buy.yunfei AS Yunfei,
+                            bill_buy.memo AS Memo, bill_buy.datetime AS Datetime
+                            FROM bill_buy
+                            LEFT JOIN supplier_infor ON supplier_infor.sid = bill_buy.supplier
+                            WHERE bill_buy.sn = @Sn";
+            var head = await Dapper.SqlMapper.QueryFirstOrDefaultAsync(db, headSql, new { Sn = sn });
+            if (head == null) return NotFound(new { error = "单据不存在" });
+
+            // 业务员存的是 workid，转成姓名显示（对齐销售单详情接口 GetOrder）
+            string worker = head.Worker?.ToString() ?? "";
+            if (!string.IsNullOrWhiteSpace(worker))
+            {
+                var workerName = await Dapper.SqlMapper.QueryFirstOrDefaultAsync<string>(
+                    db, "SELECT name FROM work_infor WHERE workid = @Id", new { Id = worker });
+                if (!string.IsNullOrWhiteSpace(workerName)) worker = workerName;
+            }
+
+            // detail_buy 无 price/stotal 列，只有 inprice（对齐桌面端 OrderDetailWindow.LoadBuyOrder）
+            var detailSql = @"SELECT partno AS Partno, name AS Name, cartype AS Cartype, amount AS Amount,
+                              ISNULL(inprice, 0) AS Price,
+                              ISNULL(inprice, 0) AS CostPrice,
+                              ISNULL(amount * inprice, 0) AS Subtotal
+                              FROM detail_buy WHERE sn = @Sn ORDER BY id";
+            var details = await Dapper.SqlMapper.QueryAsync(db, detailSql, new { Sn = sn });
+
+            return Ok(new
+            {
+                bill = new
+                {
+                    Sn = head.Sn?.ToString() ?? sn,
+                    SupplierName = head.SupplierName?.ToString()?.TrimEnd() ?? "",
+                    Worker = worker,
+                    Operator = head.Operator?.ToString() ?? "",
+                    Invoice = head.Invoice?.ToString() ?? "",
+                    Total = head.Total == null ? 0m : (decimal)head.Total,
+                    Cash = head.Cash == null ? 0m : (decimal)head.Cash,
+                    Checks = head.Checks == null ? 0m : (decimal)head.Checks,
+                    Arrear = head.Arrear == null ? 0m : (decimal)head.Arrear,
+                    Zhifubao = head.Zhifubao == null ? 0m : (decimal)head.Zhifubao,
+                    Weixin = head.Weixin == null ? 0m : (decimal)head.Weixin,
+                    Yunfei = head.Yunfei == null ? 0m : (decimal)head.Yunfei,
+                    Memo = head.Memo?.ToString() ?? "",
+                    Datetime = head.Datetime
+                },
+                details
+            });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "[GetBuyOrder] 异常: {Msg}", ex.Message);
+            return BadRequest(new { error = "查询失败，请稍后重试" });
+        }
+    }
+
     private async Task<Dictionary<long, dynamic>> GetStockDict(List<long> partIds)
     {
         if (partIds.Count == 0) return new();

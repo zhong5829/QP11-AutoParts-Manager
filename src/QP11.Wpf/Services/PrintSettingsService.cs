@@ -39,7 +39,7 @@ public class RemotePrintSettings
     /// <summary>启用网络打印（本机打印任务发往打印服务器）</summary>
     public bool Enabled { get; set; } = false;
 
-    /// <summary>本机作为打印服务器：程序启动时自动开启 Web 服务，供其他电脑调用打印</summary>
+    /// <summary>本机作为打印服务器：软件打开到登录页面时自动开启 Web 服务，供其他电脑调用打印</summary>
     public bool ServerMode { get; set; } = false;
 
     /// <summary>打印服务器地址，如 http://192.168.2.10:5000</summary>

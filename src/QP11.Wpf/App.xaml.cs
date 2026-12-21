@@ -259,6 +259,20 @@ public partial class App : Application
             splash.Close();
             Log.Information("数据库连接检测通过，显示登录窗口");
 
+            // 打印服务器模式：数据库连接正常时，软件打开到登录页即自动开启 Web 服务（无需先登录）
+            try
+            {
+                if (PrintSettingsService.Load().RemotePrint.ServerMode && !WebServiceIsRunning)
+                {
+                    StartWebServer();
+                    Log.Information("打印服务器模式：登录页阶段已自动启动 Web 服务");
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warning(ex, "打印服务器模式自动启动 Web 服务失败");
+            }
+
             // 启动时确保工厂内部编号绑定表存在（后台执行，失败仅记录日志不阻塞启动）
             _ = Task.Run(async () =>
             {
@@ -318,20 +332,6 @@ public partial class App : Application
                 ShutdownMode = ShutdownMode.OnMainWindowClose;
                 main.Show();
                 Log.Information("主窗口已显示");
-
-                // 打印服务器模式：本机勾选了「本机作为打印服务器」时自动开启 Web 服务（供网络打印客户端调用）
-                try
-                {
-                    if (PrintSettingsService.Load().RemotePrint.ServerMode && !WebServiceIsRunning)
-                    {
-                        StartWebServer();
-                        Log.Information("打印服务器模式：Web 服务已自动启动");
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Log.Warning(ex, "打印服务器模式自动启动 Web 服务失败");
-                }
 
                 // 异步检查更新，不阻塞启动
                 _ = CheckUpdateAsync();

@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>QP11 销售开单</title>
-<link rel="stylesheet" href="style.css?v=1.13.0">
+<link rel="stylesheet" href="style.css?v=1.16.0">
 </head>
 <body>
 
@@ -289,9 +289,20 @@
   </div>
 </div>
 
+<!-- 单据明细弹窗（销售编辑页双击销售历史/采购历史，对齐桌面端 OrderDetailWindow） -->
+<div id="orderDetailModal" class="modal">
+  <div class="modal-content modal-lg">
+    <div class="modal-header">
+      <h3 id="orderDetailTitle">单据详情</h3>
+      <button class="modal-close" onclick="closeOrderDetail()">&times;</button>
+    </div>
+    <div id="orderDetailBody" class="modal-body"></div>
+  </div>
+</div>
+
 <!-- Toast 提示 -->
 <div id="toast" class="toast"></div>
 
-<script src="app.js?v=1.14.0"></script>
+<script src="app.js?v=1.15.0"></script>
 </body>
 </html>
