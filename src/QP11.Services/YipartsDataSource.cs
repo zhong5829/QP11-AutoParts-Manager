@@ -48,6 +48,13 @@ public class YipartsDataSource : IVinDataSource
     /// <summary>配件筛选：仅取这三个大分类下的所有小分类</summary>
     private static readonly string[] FilterTopCategories = ["传动系统", "转向系统", "前后桥"];
 
+    /// <summary>不拉取的中国品牌（用户指定排除，按品牌名称关键词匹配，忽略大小写）</summary>
+    private static readonly string[] ExcludedBrandKeywords =
+    [
+        "重庆五顺", "德萨", "EXEDY", "佛山佳旗",
+        "广州粤盛", "杭州车贵仕", "SYPX"
+    ];
+
     private const string AppVersion = "8.2.2";
     private const string Client = "uniapp";
     private const string From = "PJLAND";
@@ -56,9 +63,14 @@ public class YipartsDataSource : IVinDataSource
     /// <summary>最近一次失败原因（供界面提示）</summary>
     public string? LastError { get; private set; }
 
-    /// <summary>配件结果缓存（按 mod3Id|vinYear，10分钟内同车型不重复请求 20+ 个品牌接口）</summary>
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (DateTime Expire, VinPartPageResult Result)> _partsCache = new();
-    private static readonly TimeSpan PartsCacheDuration = TimeSpan.FromMinutes(10);
+    // 两段式按需加载缓存（30分钟）：同车型分类树 / 中国品牌列表 / 单品牌商品
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (DateTime Expire, string PartIds)> _partIdsCache = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (DateTime Expire, YipartsBrandList Result)> _brandListCache = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (DateTime Expire, List<VinPartCard> Products)> _brandProductsCache = new();
+    private static readonly TimeSpan CacheDuration = TimeSpan.FromMinutes(30);
+
+    /// <summary>token 续期单飞锁：避免并发请求同时触发多个 buildToken</summary>
+    private readonly SemaphoreSlim _refreshLock = new(1, 1);
 
     public string SourceName => YipartsSourceName;
 
@@ -249,6 +261,8 @@ public class YipartsDataSource : IVinDataSource
 
     private async Task<PjlResult> GetOnceAsync(string path, Dictionary<string, string?>? query, CancellationToken ct)
     {
+        // 只记接口路径不记 token，便于排查请求频次
+        Log.Information("宜配网请求: GET {Path}", path);
         var url = BuildGetUrl(path, query);
         using var req = new HttpRequestMessage(HttpMethod.Get, url);
         req.Headers.TryAddWithoutValidation("User-Agent", "okhttp/3.12.11");
@@ -268,6 +282,7 @@ public class YipartsDataSource : IVinDataSource
 
     private async Task<PjlResult> PostOnceAsync(string path, Dictionary<string, object?> data, CancellationToken ct, bool includeAuth)
     {
+        Log.Information("宜配网请求: POST {Path}", path);
         var payload = new Dictionary<string, object?>(data)
         {
             ["token"] = includeAuth ? (_token ?? "") : "",
@@ -340,6 +355,21 @@ public class YipartsDataSource : IVinDataSource
     #region IVinDataSource 实现
 
     public async Task<bool> RefreshTokenAsync(CancellationToken ct = default)
+    {
+        // 单飞：并发请求同时遇到 token 过期时只发一次 buildToken
+        await _refreshLock.WaitAsync(ct);
+        try
+        {
+            if (IsTokenValid()) return true;
+            return await RefreshTokenCoreAsync(ct);
+        }
+        finally
+        {
+            _refreshLock.Release();
+        }
+    }
+
+    private async Task<bool> RefreshTokenCoreAsync(CancellationToken ct)
     {
         if (string.IsNullOrEmpty(_unitag))
         {
@@ -447,7 +477,10 @@ public class YipartsDataSource : IVinDataSource
             _savedPhone = phone;
             SaveTokenToFile();
 
-            var ok = await RefreshTokenAsync(ct);
+            bool ok;
+            await _refreshLock.WaitAsync(ct);
+            try { ok = await RefreshTokenCoreAsync(ct); }
+            finally { _refreshLock.Release(); }
             if (!ok) return false;
             LastError = null;
             return true;
@@ -484,7 +517,10 @@ public class YipartsDataSource : IVinDataSource
             _savedPhone = account;
             SaveTokenToFile();
 
-            var ok = await RefreshTokenAsync(ct);
+            bool ok;
+            await _refreshLock.WaitAsync(ct);
+            try { ok = await RefreshTokenCoreAsync(ct); }
+            finally { _refreshLock.Release(); }
             if (!ok) return false;
             LastError = null;
             return true;
@@ -578,10 +614,16 @@ public class YipartsDataSource : IVinDataSource
         }
     }
 
-    public async Task<VinPartPageResult?> GetPartCardsAsync(string vin, VinDecodeResult vehicleInfo, int page = 1, CancellationToken ct = default)
+    /// <summary>
+    /// 已改为「按品牌两段式按需加载」：点宜配网标签 → 中国品牌列表（分类树+品牌列表，各1请求，有缓存）
+    /// → 点某个品牌 → 该品牌商品（1请求）。不再一次性遍历拉取全部品牌商品，避免高频请求触发宜配网风控。
+    /// </summary>
+    public Task<VinPartPageResult?> GetPartCardsAsync(string vin, VinDecodeResult vehicleInfo, int page = 1, CancellationToken ct = default)
+        => Task.FromResult<VinPartPageResult?>(null);
+
+    /// <summary>获取中国品牌列表（按 传动系统/转向系统/前后桥 三个大分类筛选），返回后续取商品所需上下文</summary>
+    public async Task<YipartsBrandList?> GetChinaBrandListAsync(string vin, VinDecodeResult vehicleInfo, CancellationToken ct = default)
     {
-        // 一次返回该 VIN 全部结果，后续页返回空
-        if (page > 1) return new VinPartPageResult { Current = page, Pages = 1, Total = 0 };
         LastError = null;
         try
         {
@@ -591,7 +633,6 @@ public class YipartsDataSource : IVinDataSource
                 return null;
             }
 
-            // 优先用调用方传入的车型解码结果（VehicleIds[0]=mod3Id, [1]=vin_year），支持并发查询
             var mod3Id = vehicleInfo?.VehicleIds.Count > 0 ? vehicleInfo.VehicleIds[0] : null;
             var vinYear = vehicleInfo?.VehicleIds.Count > 1 ? vehicleInfo.VehicleIds[1] : null;
             if (string.IsNullOrEmpty(mod3Id))
@@ -599,15 +640,12 @@ public class YipartsDataSource : IVinDataSource
                 mod3Id = _lastMod3Id;
                 vinYear = _lastVinYear;
             }
-            if (string.IsNullOrEmpty(mod3Id))
+            if (string.IsNullOrEmpty(mod3Id) && !string.Equals(_lastVin, vin, StringComparison.OrdinalIgnoreCase))
             {
-                if (!string.Equals(_lastVin, vin, StringComparison.OrdinalIgnoreCase))
-                {
-                    var dec = await DecodeVinAsync(vin, ct);
-                    if (dec == null) return null;
-                    mod3Id = _lastMod3Id;
-                    vinYear = _lastVinYear;
-                }
+                var dec = await DecodeVinAsync(vin, ct);
+                if (dec == null) return null;
+                mod3Id = _lastMod3Id;
+                vinYear = _lastVinYear;
             }
             if (string.IsNullOrEmpty(mod3Id))
             {
@@ -615,48 +653,58 @@ public class YipartsDataSource : IVinDataSource
                 return null;
             }
 
-            // 同车型结果缓存（10分钟内复用，避免重复请求 20+ 个品牌接口）
             var cacheKey = $"{mod3Id}|{vinYear}";
-            if (_partsCache.TryGetValue(cacheKey, out var cached) && cached.Expire > DateTime.UtcNow)
+            if (_brandListCache.TryGetValue(cacheKey, out var cached) && cached.Expire > DateTime.UtcNow)
                 return cached.Result;
 
-            // 1. 配件筛选树 → 取 传动系统/转向系统/前后桥 三个大分类及其小分类 part_id
-            var treeRes = await GetAsync("/super/getSuperModelParams", new Dictionary<string, string?> { ["mod3_id"] = mod3Id }, ct);
-            if (!treeRes.Status || treeRes.Data is not { ValueKind: JsonValueKind.Object } treeRoot)
+            // 1) 配件筛选分类树（同车型缓存）→ 仅取 传动系统/转向系统/前后桥 下的小分类 part_id
+            string partIds;
+            if (_partIdsCache.TryGetValue(mod3Id, out var pc) && pc.Expire > DateTime.UtcNow)
             {
-                LastError = treeRes.Error ?? "宜配网配件分类获取失败";
-                return null;
+                partIds = pc.PartIds;
             }
-
-            var sons = new List<(string SonId, string SonName)>();
-            if (treeRoot.TryGetProperty("part", out var partArr) && partArr.ValueKind == JsonValueKind.Array)
+            else
             {
-                foreach (var top in partArr.EnumerateArray())
+                var treeRes = await GetAsync("/super/getSuperModelParams", new Dictionary<string, string?> { ["mod3_id"] = mod3Id }, ct);
+                if (!treeRes.Status || treeRes.Data is not { ValueKind: JsonValueKind.Object } treeRoot)
                 {
-                    var topName = GetStr(top, "part_name");
-                    if (!FilterTopCategories.Contains(topName)) continue;
-                    if (!top.TryGetProperty("sons", out var sonsEl) || sonsEl.ValueKind != JsonValueKind.Array) continue;
-                    foreach (var son in sonsEl.EnumerateArray())
+                    LastError = treeRes.Error ?? "宜配网配件分类获取失败";
+                    return null;
+                }
+                var sons = new List<(string SonId, string SonName)>();
+                if (treeRoot.TryGetProperty("part", out var partArr) && partArr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var top in partArr.EnumerateArray())
                     {
-                        var sid = GetStr(son, "part_id");
-                        var sname = GetStr(son, "part_name");
-                        if (!string.IsNullOrEmpty(sid) && !sons.Any(x => x.SonId == sid))
-                            sons.Add((sid, sname));
+                        var topName = GetStr(top, "part_name");
+                        if (!FilterTopCategories.Contains(topName)) continue;
+                        if (!top.TryGetProperty("sons", out var sonsEl) || sonsEl.ValueKind != JsonValueKind.Array) continue;
+                        foreach (var son in sonsEl.EnumerateArray())
+                        {
+                            var sid = GetStr(son, "part_id");
+                            if (!string.IsNullOrEmpty(sid) && !sons.Any(x => x.SonId == sid))
+                                sons.Add((sid, GetStr(son, "part_name")));
+                        }
                     }
                 }
+                partIds = string.Join(",", sons.Select(s => s.SonId));
+                _partIdsCache[mod3Id] = (DateTime.UtcNow.Add(CacheDuration), partIds);
             }
-            if (sons.Count == 0)
-                return new VinPartPageResult { Current = 1, Pages = 1, Total = 0, Categories = [] };
 
-            var partIds = string.Join(",", sons.Select(s => s.SonId));
+            if (string.IsNullOrEmpty(partIds))
+            {
+                var empty = new YipartsBrandList { Mod3Id = mod3Id, VinYear = vinYear ?? "", PartIds = "", Brands = [] };
+                _brandListCache[cacheKey] = (DateTime.UtcNow.Add(CacheDuration), empty);
+                return empty;
+            }
 
-            // 2. 中国品牌列表（type=super）
+            // 2) 中国品牌列表（type=super）
             var brandRes = await GetAsync("/super/getModelBrandSuperList", new Dictionary<string, string?>
             {
                 ["type"] = "super",
                 ["mod3_id"] = mod3Id,
                 ["part_id"] = partIds,
-                ["vinYear"] = vinYear
+                ["vinYear"] = vinYear ?? ""
             }, ct);
             if (!brandRes.Status || brandRes.Data is not { ValueKind: JsonValueKind.Array } brandArr)
             {
@@ -664,102 +712,100 @@ public class YipartsDataSource : IVinDataSource
                 return null;
             }
 
-            var brands = new List<(string ShopId, string Name)>();
+            var brands = new List<YipartsBrand>();
             foreach (var b in brandArr.EnumerateArray())
             {
                 var shopId = GetStr(b, "shop_id");
-                if (string.IsNullOrEmpty(shopId)) continue;
-                if (brands.Any(x => x.ShopId == shopId)) continue;
-                brands.Add((shopId, GetStr(b, "ssu_name")));
+                var brandName = GetStr(b, "ssu_name");
+                if (string.IsNullOrEmpty(shopId) || brands.Any(x => x.ShopId == shopId)) continue;
+                // 用户指定不拉取的品牌：直接过滤，列表不显示也不会点开请求商品
+                if (ExcludedBrandKeywords.Any(k => brandName.Contains(k, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                brands.Add(new YipartsBrand
+                {
+                    ShopId = shopId,
+                    Name = brandName,
+                    Logo = GetStr(b, "ssu_logo")
+                });
             }
-            if (brands.Count == 0)
-                return new VinPartPageResult { Current = 1, Pages = 1, Total = 0, Categories = [] };
-
-            // 3. 并行抓取各品牌（店铺）在三大分类下的商品（每页50，最多5页；并发12加快首次加载）
-            var perBrand = new List<(string Brand, JsonElement Item)>?[brands.Count];
-            using var sem = new SemaphoreSlim(12);
-            var tasks = brands.Select(async (brand, idx) =>
+            var result = new YipartsBrandList
             {
-                await sem.WaitAsync(ct);
-                try
-                {
-                    var list = new List<(string, JsonElement)>();
-                    const int per = 50;
-                    for (var p = 1; p <= 5; p++)
-                    {
-                        var res = await GetAsync("/super/getSuperItem", new Dictionary<string, string?>
-                        {
-                            ["shopid"] = brand.ShopId,
-                            ["mod3_id"] = mod3Id,
-                            ["part_id"] = partIds,
-                            ["page"] = p.ToString(),
-                            ["per"] = per.ToString()
-                        }, ct);
-                        if (!res.Status || res.Data is not { ValueKind: JsonValueKind.Array } arr) break;
-                        var count = 0;
-                        foreach (var it in arr.EnumerateArray())
-                        {
-                            list.Add((brand.Name, it.Clone()));
-                            count++;
-                        }
-                        if (count < per) break;
-                    }
-                    perBrand[idx] = list;
-                }
-                catch (Exception ex)
-                {
-                    Log.Warning(ex, "宜配网品牌 {Brand} 商品查询失败", brand.Name);
-                    perBrand[idx] = [];
-                }
-                finally
-                {
-                    sem.Release();
-                }
-            });
-            await Task.WhenAll(tasks);
-
-            var allItems = perBrand.Where(l => l != null).SelectMany(l => l!).ToList();
-
-            // 4. 按小分类（sons 顺序）分组、映射为配件卡片
-            var groups = new List<VinPartCategoryGroup>();
-            foreach (var (sonId, sonName) in sons)
-            {
-                var matched = allItems.Where(x => string.Equals(GetStr(x.Item, "part_name"), sonName, StringComparison.Ordinal)).ToList();
-                if (matched.Count == 0) continue;
-                var group = new VinPartCategoryGroup
-                {
-                    TenantCategoryId = long.TryParse(sonId, out var cid) ? cid : 0,
-                    CategoryName = sonName
-                };
-                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var (brand, item) in matched)
-                {
-                    var card = MapProduct(item, brand, sonName);
-                    var key = $"{card.Id}|{card.Model}|{card.Name}";
-                    if (!seen.Add(key)) continue;
-                    group.Products.Add(card);
-                }
-                if (group.Products.Count > 0) groups.Add(group);
-            }
-
-            var result = new VinPartPageResult
-            {
-                Current = 1,
-                Pages = 1,
-                Total = groups.Sum(g => g.Products.Count),
-                Categories = groups
+                Mod3Id = mod3Id,
+                VinYear = vinYear ?? "",
+                PartIds = partIds,
+                Brands = brands
             };
-            _partsCache[cacheKey] = (DateTime.UtcNow.Add(PartsCacheDuration), result);
+            _brandListCache[cacheKey] = (DateTime.UtcNow.Add(CacheDuration), result);
             return result;
         }
         catch (Exception ex)
         {
-            Log.Error(ex, "宜配网配件查询异常: {Vin}", vin);
-            LastError = "宜配网配件查询异常";
+            Log.Error(ex, "宜配网中国品牌获取异常: {Vin}", vin);
+            LastError = "宜配网中国品牌获取异常";
             return null;
         }
     }
 
+    /// <summary>获取单个中国品牌在三大分类下的商品（每页50，通常1页；有缓存）</summary>
+    public async Task<List<VinPartCard>?> GetBrandProductsAsync(YipartsBrandList ctx, YipartsBrand brand, CancellationToken ct = default)
+    {
+        LastError = null;
+        try
+        {
+            if (ctx == null || brand == null || string.IsNullOrEmpty(ctx.Mod3Id) || string.IsNullOrEmpty(brand.ShopId))
+                return [];
+            if (!await EnsureTokenAsync(ct))
+            {
+                LastError = "宜配网未登录";
+                return null;
+            }
+
+            var cacheKey = $"{ctx.Mod3Id}|{brand.ShopId}|{ctx.PartIds}";
+            if (_brandProductsCache.TryGetValue(cacheKey, out var cached) && cached.Expire > DateTime.UtcNow)
+                return cached.Products;
+
+            var products = new List<VinPartCard>();
+            const int per = 50;
+            for (var p = 1; p <= 3; p++)
+            {
+                var res = await GetAsync("/super/getSuperItem", new Dictionary<string, string?>
+                {
+                    ["shopid"] = brand.ShopId,
+                    ["mod3_id"] = ctx.Mod3Id,
+                    ["part_id"] = ctx.PartIds,
+                    ["page"] = p.ToString(),
+                    ["per"] = per.ToString()
+                }, ct);
+                if (!res.Status || res.Data is not { ValueKind: JsonValueKind.Array } arr)
+                {
+                    if (p == 1)
+                    {
+                        LastError = res.Error ?? "宜配网商品获取失败";
+                        return null;
+                    }
+                    break;
+                }
+                var count = 0;
+                foreach (var it in arr.EnumerateArray())
+                {
+                    var partName = GetStr(it, "part_name");
+                    var card = MapProduct(it, brand.Name, partName);
+                    card.SubCategory = partName;   // 右侧列表按小分类分组显示
+                    products.Add(card);
+                    count++;
+                }
+                if (count < per) break;
+            }
+            _brandProductsCache[cacheKey] = (DateTime.UtcNow.Add(CacheDuration), products);
+            return products;
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "宜配网品牌 {Brand} 商品获取异常", brand?.Name);
+            LastError = "宜配网品牌商品获取异常";
+            return null;
+        }
+    }
     private static VinPartCard MapProduct(JsonElement it, string brandFallback, string categoryName)
     {
         var zb = "";
@@ -820,4 +866,20 @@ public class YipartsDataSource : IVinDataSource
         => Task.FromResult(new List<VinAdaptVehicleBrand>());
 
     #endregion
+}
+/// <summary>宜配网中国品牌条目</summary>
+public sealed class YipartsBrand
+{
+    public string ShopId { get; init; } = "";
+    public string Name { get; init; } = "";
+    public string Logo { get; init; } = "";
+}
+
+/// <summary>宜配网中国品牌列表 + 后续按品牌取商品所需上下文（车型 mod3Id / vin_year / 筛选小分类 part_id）</summary>
+public sealed class YipartsBrandList
+{
+    public string Mod3Id { get; init; } = "";
+    public string VinYear { get; init; } = "";
+    public string PartIds { get; init; } = "";
+    public List<YipartsBrand> Brands { get; init; } = [];
 }
