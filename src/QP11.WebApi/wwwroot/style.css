@@ -111,6 +111,17 @@ body {
 .bh-grid input.readonly { background: #fafafa; color: #333; font-weight: 600; }
 .bh-grid input.highlight-blue { color: #1565c0; font-weight: 700; }
 .bh-grid input.arrear { color: #d32f2f; font-weight: 700; }
+/* 收款方式勾选：复选框与文字同排，金额只读展示 */
+.bh-grid label.pay-opt {
+  display: flex; align-items: center; gap: 4px;
+  font-size: .8rem; color: #333; margin-bottom: 3px; cursor: pointer;
+}
+.bh-grid label.pay-opt input[type="checkbox"] {
+  width: 16px; height: 16px; padding: 0; margin: 0; flex: none;
+  -webkit-appearance: checkbox; appearance: auto;
+  accent-color: #1a73e8; cursor: pointer;
+}
+.bh-grid input.pay-amt { font-weight: 600; }
 .bh-memo-full { grid-column: span 5; }
 
 /* 客户下拉搜索 */

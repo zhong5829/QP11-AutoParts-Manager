@@ -269,9 +269,10 @@ function bindEvents() {
     if ($('clientInput').value.trim()) searchClients();
   });
 
-  ['cashPay', 'checksPay', 'zhifubaoPay', 'weixinPay', 'discountRate'].forEach(id => {
-    $(id).addEventListener('input', calcPayment);
+  document.querySelectorAll('input[name="payMethod"]').forEach(chk => {
+    chk.addEventListener('change', onPayMethodChange);
   });
+  $('discountRate').addEventListener('input', calcPayment);
 
   document.querySelectorAll('input[name="priceType"]').forEach(r => {
     r.addEventListener('change', onPriceTypeChange);
@@ -772,6 +773,8 @@ async function loadBuyHistory() {
 
 // ---- 双击历史行查看整张单据明细（对齐桌面端 OrderDetailWindow） ----
 async function showOrderDetail(type, sn) {
+  // 库存修改留痕行（KC+序号）没有采购单据，双击不打开单据详情
+  if (type === 'buy' && /^KC\d+$/i.test(sn || '')) { showToast('库存修改记录无采购单据详情'); return; }
   if (!sn) return;
   const isSell = type === 'sell';
   $('orderDetailTitle').textContent = `${isSell ? '销售单详情' : '采购单详情'} - ${sn}`;
@@ -1042,18 +1045,26 @@ function calcPayment() {
   state.details.forEach(d => { billTotal += d.BillPrice * d.Amount; });
   billTotal = Math.round(billTotal * disc * 100) / 100;
 
-  const cash = parseFloat($('cashPay').value) || 0;
-  const checks = parseFloat($('checksPay').value) || 0;
-  const zfb = parseFloat($('zhifubaoPay').value) || 0;
-  const wx = parseFloat($('weixinPay').value) || 0;
-  const paid = cash + checks + zfb + wx;
-  const arrear = Math.max(0, billTotal - paid);
+  // 收款方式单选：勾选即该方式收开票全额（结算后直接做账）；全不勾 = 全额挂账
+  const method = document.querySelector('input[name="payMethod"]:checked')?.value || '';
+  ['cash', 'checks', 'zhifubao', 'weixin'].forEach(m => {
+    $(m + 'Pay').value = m === method ? fmt(billTotal) : '0';
+  });
+  const arrear = method ? 0 : billTotal;
 
   $('arrearAmt').value = '¥' + fmt(arrear);
   $('totalAmount').value = '¥' + fmt(billTotal);
   $('billTotal').value = '¥' + fmt(billTotal);
   $('sumLabel').textContent =
     `合计: ¥${fmt(billTotal / disc)} | 开票合计: ¥${fmt(billTotal)} | 数量: ${state.details.reduce((s, d) => s + d.Amount, 0)}`;
+}
+
+/** 收款方式勾选（单选互斥）：勾选后按开票总额全额做账，取消勾选恢复全额挂账 */
+function onPayMethodChange(e) {
+  document.querySelectorAll('input[name="payMethod"]').forEach(chk => {
+    if (chk !== e.target) chk.checked = false;
+  });
+  calcPayment();
 }
 
 // ========== 六、确认开单 ==========
@@ -1076,6 +1087,11 @@ async function submitOrder() {
     datetime = `${dateVal}T${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
   }
 
+  // 收款方式：勾选即该方式收开票全额（对齐桌面端"全额做账"），全不勾则全额挂账
+  const payMethod = document.querySelector('input[name="payMethod"]:checked')?.value || '';
+  const payTotal = Math.round(billTotal * disc * 100) / 100;
+  const payOf = m => (payMethod === m ? payTotal : 0);
+
   const order = {
     ClientId: state.selectedClient.id,
     WorkerId: workerId,
@@ -1083,10 +1099,10 @@ async function submitOrder() {
     Datetime: datetime,
     Total: total * disc,
     BillTotal: billTotal * disc,
-    Cash: parseFloat($('cashPay').value) || 0,
-    Checks: parseFloat($('checksPay').value) || 0,
-    Zhifubao: parseFloat($('zhifubaoPay').value) || 0,
-    Weixin: parseFloat($('weixinPay').value) || 0,
+    Cash: payOf('cash'),
+    Checks: payOf('checks'),
+    Zhifubao: payOf('zhifubao'),
+    Weixin: payOf('weixin'),
     Memo: $('memoText').value.trim(),
     Details: state.details.map(d => ({
       PartId: d.PartId,
@@ -1126,8 +1142,8 @@ function clearAll() {
   $('clientInput').value = '';
   $('discountRate').value = '0';
   if ($('billDateInput')) $('billDateInput').value = new Date().toISOString().slice(0, 10);
-  $('cashPay').value = '0'; $('checksPay').value = '0';
-  $('zhifubaoPay').value = '0'; $('weixinPay').value = '0';
+  document.querySelectorAll('input[name="payMethod"]').forEach(chk => { chk.checked = false; });
+  ['cash', 'checks', 'zhifubao', 'weixin'].forEach(m => { $(m + 'Pay').value = '0'; });
   $('memoText').value = '';
   // 业务员默认选中"邓鹏"
   const defWorker = Array.from($('workerSelect').options).find(o => o.textContent.includes('邓鹏'));

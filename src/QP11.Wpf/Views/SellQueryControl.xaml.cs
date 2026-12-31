@@ -666,6 +666,9 @@ public partial class SellQueryControl : UserControl, ITabContent
                     });
                 }
 
+                // 明细备注追加工厂内部编码（仅打印展示，不写库）
+                await billData.AppendFactoryNosToItemMemoAsync();
+
                 var dlg = new PrintPreviewWindow(billData, $"{(isReturn ? "退货单" : "销售单")}-{sn}")
                 {
                     Owner = Window.GetWindow(this)

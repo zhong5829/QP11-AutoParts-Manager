@@ -119,6 +119,7 @@
                           SelectionMode="Single">
                     <DataGrid.ContextMenu>
                         <ContextMenu>
+                            <MenuItem Header="修改库存" Click="MiModifyStock_Click"/>
                             <MenuItem Header="修改配件属性" Click="MiEditPart_Click"/>
                             <Separator/>
                             <MenuItem Header="隐藏废品仓" IsCheckable="True" IsChecked="True" Click="MiHideScrap_Click"/>
@@ -185,7 +186,7 @@
                     <ComboBox Grid.Column="7" x:Name="cboWorker" IsEditable="True" Margin="2"/>
 
                     <TextBlock Grid.Row="1" Grid.Column="0" Text="支票号:" VerticalAlignment="Center" Margin="2"/>
-                    <TextBox Grid.Row="1" Grid.Column="1" x:Name="txtCheckno" Margin="2"/>
+                    <TextBox Grid.Row="1" Grid.Column="1" x:Name="txtCheckno" Margin="2" IsEnabled="False" ToolTip="勾选“支票”收款方式后可填写"/>
                     <TextBlock Grid.Row="1" Grid.Column="2" Text="折扣率:" VerticalAlignment="Center" Margin="8,2,2,2"/>
                     <TextBox Grid.Row="1" Grid.Column="3" x:Name="txtDiscountRate" Text="0" Margin="2" TextChanged="TxtDiscountRate_TextChanged"/>
                     <TextBlock Grid.Row="1" Grid.Column="4" Text="总额:" VerticalAlignment="Center" Margin="8,2,2,2"/>
@@ -193,19 +194,34 @@
                     <TextBlock Grid.Row="1" Grid.Column="6" Text="开票总额:" VerticalAlignment="Center" Margin="8,2,2,2"/>
                     <TextBox Grid.Row="1" Grid.Column="7" x:Name="txtBillTotal" IsReadOnly="True" Background="LightGray" Margin="2"/>
 
-                    <TextBlock Grid.Row="2" Grid.Column="0" Text="现金:" VerticalAlignment="Center" Margin="2"/>
-                    <TextBox Grid.Row="2" Grid.Column="1" x:Name="txtCash" Text="0" Margin="2" TextChanged="Payment_TextChanged"/>
-                    <TextBlock Grid.Row="2" Grid.Column="2" Text="支票:" VerticalAlignment="Center" Margin="8,2,2,2"/>
-                    <TextBox Grid.Row="2" Grid.Column="3" x:Name="txtChecks" Text="0" Margin="2" TextChanged="Payment_TextChanged"/>
-                    <TextBlock Grid.Row="2" Grid.Column="4" Text="欠款:" VerticalAlignment="Center" Margin="8,2,2,2"/>
-                    <TextBox Grid.Row="2" Grid.Column="5" x:Name="txtArrear" IsReadOnly="True" Background="LightGray" Margin="2"/>
-                    <TextBlock Grid.Row="2" Grid.Column="6" Text="支付宝:" VerticalAlignment="Center" Margin="8,2,2,2"/>
-                    <TextBox Grid.Row="2" Grid.Column="7" x:Name="txtZhifubao" Text="0" Margin="2" TextChanged="Payment_TextChanged"/>
-                    <TextBlock Grid.Row="2" Grid.Column="8" Text="微信:" VerticalAlignment="Center" Margin="8,2,2,2"/>
-                    <TextBox Grid.Row="2" Grid.Column="8" x:Name="txtWeixin" Text="0" Margin="40,2,2,2" Width="100" HorizontalAlignment="Left" TextChanged="Payment_TextChanged"/>
+                    <!-- 收款方式：勾选一种 = 按开票总额全额做账（欠款0）；全不勾 = 全额挂账 -->
+                    <Grid Grid.Row="2" Grid.ColumnSpan="9" Margin="0,2,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="110"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
 
-                    <TextBlock Grid.Row="2" Grid.Column="8" Text="备注:" VerticalAlignment="Center" Margin="150,2,2,2"/>
-                    <TextBox Grid.Row="2" Grid.Column="8" x:Name="txtMemo" Margin="190,2,2,2"/>
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="收款方式:" VerticalAlignment="Center" Margin="2"/>
+                            <CheckBox x:Name="chkCash" Content="现金" VerticalAlignment="Center" Margin="0,0,4,0" Checked="PayMethod_Changed" Unchecked="PayMethod_Changed"/>
+                            <TextBox x:Name="txtCash" Text="0" Width="70" IsReadOnly="True" Background="LightGray" Margin="0,2,10,2" TextChanged="Payment_TextChanged"/>
+                            <CheckBox x:Name="chkChecks" Content="支票" VerticalAlignment="Center" Margin="0,0,4,0" Checked="PayMethod_Changed" Unchecked="PayMethod_Changed"/>
+                            <TextBox x:Name="txtChecks" Text="0" Width="70" IsReadOnly="True" Background="LightGray" Margin="0,2,10,2" TextChanged="Payment_TextChanged"/>
+                            <CheckBox x:Name="chkZhifubao" Content="支付宝" VerticalAlignment="Center" Margin="0,0,4,0" Checked="PayMethod_Changed" Unchecked="PayMethod_Changed"/>
+                            <TextBox x:Name="txtZhifubao" Text="0" Width="70" IsReadOnly="True" Background="LightGray" Margin="0,2,10,2" TextChanged="Payment_TextChanged"/>
+                            <CheckBox x:Name="chkWeixin" Content="微信" VerticalAlignment="Center" Margin="0,0,4,0" Checked="PayMethod_Changed" Unchecked="PayMethod_Changed"/>
+                            <TextBox x:Name="txtWeixin" Text="0" Width="70" IsReadOnly="True" Background="LightGray" Margin="0,2,10,2" TextChanged="Payment_TextChanged"/>
+                            <TextBlock x:Name="txtPayHint" Text="历史分笔付款，可直接改金额" Foreground="#FFB26B00" FontSize="11" VerticalAlignment="Center" Visibility="Collapsed"/>
+                        </StackPanel>
+
+                        <TextBlock Grid.Column="1" Text="欠款:" VerticalAlignment="Center" Margin="8,2,2,2"/>
+                        <TextBox Grid.Column="2" x:Name="txtArrear" IsReadOnly="True" Background="LightGray" Margin="2"/>
+                        <TextBlock Grid.Column="3" Text="备注:" VerticalAlignment="Center" Margin="0,2,2,2"/>
+                        <TextBox Grid.Column="4" x:Name="txtMemo" Margin="2"/>
+                    </Grid>
                 </Grid>
             </GroupBox>
 

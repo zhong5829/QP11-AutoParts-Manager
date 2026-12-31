@@ -40,6 +40,62 @@ public class BillPrintData
     public string? PaymentMethod { get; set; }
     public string? DeliveryMethod { get; set; }
 
+    /// <summary>
+    /// 把明细配件绑定的工厂内部编码（part_factory_no）追加到明细行备注，仅供打印展示，不写库。
+    /// 仅销售单/退货单生效；多个内部编号按编号排序后用英文逗号分隔（A,B）。
+    /// </summary>
+    public async Task AppendFactoryNosToItemMemoAsync()
+    {
+        if (Items.Count == 0) return;
+        if (BillType != "销售" && BillType != "退货") return;
+
+        var partNos = Items.Select(i => i.PartNo?.Trim())
+            .Where(s => !string.IsNullOrEmpty(s))
+            .Select(s => s!)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (partNos.Count == 0) return;
+
+        try
+        {
+            var dbFactory = App.ServiceProvider.GetRequiredService<IDbConnectionFactory>();
+            using var db = await dbFactory.CreateAsync();
+            var rows = await db.QueryAsync<FactoryNoPrintRow>(
+                @"SELECT d.partno AS PartNo, f.factory_no AS FactoryNo
+                  FROM part_factory_no f
+                  INNER JOIN part_data d ON d.partid = f.partid
+                  WHERE d.partno IN @PartNos",
+                new { PartNos = partNos });
+
+            var map = new Dictionary<string, SortedSet<string>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var row in rows)
+            {
+                var partNo = row.PartNo?.Trim();
+                var factoryNo = row.FactoryNo?.Trim();
+                if (string.IsNullOrEmpty(partNo) || string.IsNullOrEmpty(factoryNo)) continue;
+                if (!map.TryGetValue(partNo, out var set))
+                {
+                    set = new SortedSet<string>(StringComparer.Ordinal);
+                    map[partNo] = set;
+                }
+                set.Add(factoryNo);
+            }
+
+            foreach (var item in Items)
+            {
+                var key = item.PartNo?.Trim();
+                if (string.IsNullOrEmpty(key) || !map.TryGetValue(key, out var set) || set.Count == 0) continue;
+                var codes = string.Join(",", set);
+                item.Memo = string.IsNullOrWhiteSpace(item.Memo) ? codes : item.Memo.Trim() + " " + codes;
+            }
+        }
+        catch (Exception ex)
+        {
+            // 留痕/编码展示失败不影响正常打印
+            Serilog.Log.Warning(ex, "打印追加工厂内部编码失败");
+        }
+    }
+
     /// <summary>从数据库加载公司信息并填充到当前实例</summary>
     public async Task LoadCompanyInfoAsync()
     {
@@ -60,6 +116,13 @@ public class BillPrintData
             Serilog.Log.Warning(ex, "加载公司信息失败");
         }
     }
+}
+
+/// <summary>打印时查询工厂内部编码的临时行</summary>
+internal sealed class FactoryNoPrintRow
+{
+    public string? PartNo { get; set; }
+    public string? FactoryNo { get; set; }
 }
 
 public class BillPrintItem

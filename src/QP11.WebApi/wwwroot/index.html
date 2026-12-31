@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>QP11 销售开单</title>
-<link rel="stylesheet" href="style.css?v=1.16.0">
+<link rel="stylesheet" href="style.css?v=1.17.0">
 </head>
 <body>
 
@@ -119,11 +119,23 @@
           <input type="text" id="billTotal" readonly value="¥0.00" class="readonly highlight-blue">
         </div>
 
-        <!-- 收款行 -->
-        <div class="field bh-cash"><label>现金</label><input type="number" id="cashPay" value="0" step="0.01"></div>
-        <div class="field bh-checks"><label>支票</label><input type="number" id="checksPay" value="0" step="0.01"></div>
-        <div class="field bh-zfb"><label>支付宝</label><input type="number" id="zhifubaoPay" value="0" step="0.01"></div>
-        <div class="field bh-wx"><label>微信</label><input type="number" id="weixinPay" value="0" step="0.01"></div>
+        <!-- 收款行：勾选一种收款方式 = 按开票总额全额做账（欠款0）；全不勾 = 全额挂账 -->
+        <div class="field bh-cash">
+          <label class="pay-opt"><input type="checkbox" name="payMethod" value="cash" id="chkCash">现金</label>
+          <input type="text" id="cashPay" value="0" class="readonly pay-amt" readonly>
+        </div>
+        <div class="field bh-checks">
+          <label class="pay-opt"><input type="checkbox" name="payMethod" value="checks" id="chkChecks">支票</label>
+          <input type="text" id="checksPay" value="0" class="readonly pay-amt" readonly>
+        </div>
+        <div class="field bh-zfb">
+          <label class="pay-opt"><input type="checkbox" name="payMethod" value="zhifubao" id="chkZhifubao">支付宝</label>
+          <input type="text" id="zhifubaoPay" value="0" class="readonly pay-amt" readonly>
+        </div>
+        <div class="field bh-wx">
+          <label class="pay-opt"><input type="checkbox" name="payMethod" value="weixin" id="chkWeixin">微信</label>
+          <input type="text" id="weixinPay" value="0" class="readonly pay-amt" readonly>
+        </div>
         <div class="field bh-arrear">
           <label>欠款</label>
           <input type="text" id="arrearAmt" readonly value="¥0.00" class="readonly arrear">
@@ -303,6 +315,6 @@
 <!-- Toast 提示 -->
 <div id="toast" class="toast"></div>
 
-<script src="app.js?v=1.15.0"></script>
+<script src="app.js?v=1.18.0"></script>
 </body>
 </html>

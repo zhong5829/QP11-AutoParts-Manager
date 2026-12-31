@@ -12,6 +12,7 @@ using Dapper;
 using Microsoft.Extensions.DependencyInjection;
 using QP11.Core.Entities;
 using QP11.Core.Interfaces;
+using QP11.Services;
 using QP11.Wpf.Helpers;
 
 namespace QP11.Wpf.Views;
@@ -496,14 +497,33 @@ public partial class BuyEditDialog : Window
         {
             var dbFactory = App.ServiceProvider.GetRequiredService<IDbConnectionFactory>();
             using var db = await dbFactory.CreateAsync();
-            var sql = @"SELECT detail_buy.datetime AS Datetime, detail_buy.amount AS Amount,
+            // 库存修改留痕（stock_adjust_log）合并展示为供应商"库存修改"，不生成采购单
+            var hasAdjustLog = await StockAdjustService.TableExistsAsync(db);
+            var sql = hasAdjustLog
+                ? @"SELECT * FROM (
+                        SELECT detail_buy.datetime AS Datetime, detail_buy.amount AS Amount,
+                               detail_buy.inprice AS Inprice, supplier_infor.name AS Supplier
+                        FROM detail_buy
+                        LEFT JOIN bill_buy ON detail_buy.sn=bill_buy.sn
+                        LEFT JOIN supplier_infor ON bill_buy.supplier=supplier_infor.sid
+                        WHERE detail_buy.partid=@PartId
+                        UNION ALL
+                        SELECT datetime AS Datetime, amount AS Amount,
+                               CAST(0 AS money) AS Inprice, @AdjustLabel AS Supplier
+                        FROM stock_adjust_log
+                        WHERE partid=@PartId
+                    ) t ORDER BY t.Datetime DESC"
+                : @"SELECT detail_buy.datetime AS Datetime, detail_buy.amount AS Amount,
                         detail_buy.inprice AS Inprice, supplier_infor.name AS Supplier
                         FROM detail_buy
                         LEFT JOIN bill_buy ON detail_buy.sn=bill_buy.sn
                         LEFT JOIN supplier_infor ON bill_buy.supplier=supplier_infor.sid
                         WHERE detail_buy.partid=@PartId
                         ORDER BY detail_buy.datetime DESC";
-            var history = await db.QueryAsync<dynamic>(sql, new { PartId = partId });
+            var param = hasAdjustLog
+                ? (object)new { PartId = partId, AdjustLabel = StockAdjustService.HistoryLabel }
+                : new { PartId = partId };
+            var history = await db.QueryAsync<dynamic>(sql, param);
             var historyList = history.ToList();
             dgBuyHistory.ItemsSource = historyList;
         }

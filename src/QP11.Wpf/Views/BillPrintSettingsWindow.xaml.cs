@@ -11,6 +11,7 @@ using System.Windows.Media;
 using Dapper;
 using Microsoft.Extensions.DependencyInjection;
 using QP11.Core.Interfaces;
+using QP11.Wpf.Helpers;
 using QP11.Wpf.Services;
 
 namespace QP11.Wpf.Views;
@@ -205,7 +206,7 @@ public partial class BillPrintSettingsWindow : Window
 
     private void BtnAddColumn_Click(object sender, RoutedEventArgs e)
     {
-        var dlg = new AddPrintColumnWindow { Owner = this };
+        var dlg = new AddPrintColumnWindow { Owner = DialogOwnerHelper.GetSafeOwner(this) };
         if (dlg.ShowDialog() == true)
         {
             var config = dlg.ResultConfig;

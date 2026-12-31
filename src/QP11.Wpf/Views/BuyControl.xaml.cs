@@ -274,7 +274,25 @@ public partial class BuyControl : UserControl, ITabContent
         {
             var dbFactory = App.ServiceProvider.GetRequiredService<IDbConnectionFactory>();
             using var db = await dbFactory.CreateAsync();
-            var sql = @"SELECT bill_buy.sn AS Sn, detail_buy.datetime AS Datetime,
+            // 库存修改留痕（stock_adjust_log）合并展示为供应商"库存修改"，不生成采购单
+            var hasAdjustLog = await StockAdjustService.TableExistsAsync(db);
+            var sql = hasAdjustLog
+                ? @"SELECT * FROM (
+                        SELECT bill_buy.sn AS Sn, detail_buy.datetime AS Datetime,
+                               supplier_infor.name AS SupplierName,
+                               detail_buy.amount AS Amount, detail_buy.inprice AS Inprice
+                        FROM detail_buy
+                        LEFT JOIN bill_buy ON bill_buy.sn = detail_buy.sn
+                        LEFT JOIN supplier_infor ON supplier_infor.sid = bill_buy.supplier
+                        WHERE detail_buy.partid = @PartId
+                        UNION ALL
+                        SELECT 'KC' + CAST(id AS varchar(12)) AS Sn, datetime AS Datetime,
+                               @AdjustLabel AS SupplierName,
+                               amount AS Amount, CAST(0 AS money) AS Inprice
+                        FROM stock_adjust_log
+                        WHERE partid = @PartId
+                    ) t ORDER BY t.Datetime DESC"
+                : @"SELECT bill_buy.sn AS Sn, detail_buy.datetime AS Datetime,
                         supplier_infor.name AS SupplierName,
                         detail_buy.amount AS Amount, detail_buy.inprice AS Inprice
                         FROM detail_buy
@@ -282,7 +300,10 @@ public partial class BuyControl : UserControl, ITabContent
                         LEFT JOIN supplier_infor ON supplier_infor.sid = bill_buy.supplier
                         WHERE detail_buy.partid = @PartId
                         ORDER BY detail_buy.datetime DESC";
-            var data = (await db.QueryAsync<BuyPartHistoryItem>(sql, new { PartId = partId })).ToList();
+            var param = hasAdjustLog
+                ? (object)new { PartId = partId, AdjustLabel = StockAdjustService.HistoryLabel }
+                : new { PartId = partId };
+            var data = (await db.QueryAsync<BuyPartHistoryItem>(sql, param)).ToList();
 
             // 选择已切换则丢弃过期结果，避免异步返回错位
             if (dgDetails.SelectedItem is not BuyDetailItem current || current.PartId != partId) return;

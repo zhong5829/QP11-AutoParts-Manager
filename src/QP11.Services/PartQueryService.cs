@@ -59,7 +59,23 @@ public sealed class PartQueryService : IPartQueryService
         long partId, int top = 20, CancellationToken ct = default)
     {
         using var db = await _dbFactory.CreateAsync();
-        var sql = $@"SELECT TOP {top} detail_buy.sn AS Sn, detail_buy.amount AS Amount, detail_buy.inprice AS Inprice,
+        // 库存修改留痕（stock_adjust_log）只在进货历史里合并展示，不生成采购单
+        var hasAdjustLog = await StockAdjustService.TableExistsAsync(db);
+        var sql = hasAdjustLog
+            ? $@"SELECT TOP {top} * FROM (
+                    SELECT detail_buy.sn AS Sn, detail_buy.amount AS Amount, detail_buy.inprice AS Inprice,
+                           detail_buy.datetime AS Datetime, supplier_infor.name AS SupplierName
+                    FROM detail_buy
+                    LEFT JOIN bill_buy ON bill_buy.sn = detail_buy.sn
+                    LEFT JOIN supplier_infor ON supplier_infor.sid = bill_buy.supplier
+                    WHERE detail_buy.partid = @PartId
+                    UNION ALL
+                    SELECT 'KC' + CAST(id AS varchar(12)) AS Sn, amount AS Amount, CAST(0 AS money) AS Inprice,
+                           datetime AS Datetime, @AdjustLabel AS SupplierName
+                    FROM stock_adjust_log
+                    WHERE partid = @PartId
+                ) t ORDER BY t.Datetime DESC"
+            : $@"SELECT TOP {top} detail_buy.sn AS Sn, detail_buy.amount AS Amount, detail_buy.inprice AS Inprice,
                     detail_buy.datetime AS Datetime,
                     supplier_infor.name AS SupplierName
                     FROM detail_buy
@@ -67,7 +83,11 @@ public sealed class PartQueryService : IPartQueryService
                     LEFT JOIN supplier_infor ON supplier_infor.sid = bill_buy.supplier
                     WHERE detail_buy.partid = @PartId
                     ORDER BY detail_buy.datetime DESC";
-        var rows = await db.QueryAsync<BuyHistoryItem>(sql, new { PartId = partId });
+        // 表不存在时 SQL 里没有 @AdjustLabel，参数也按不同分支构造，避免 OleDb 多余参数
+        var param = hasAdjustLog
+            ? (object)new { PartId = partId, AdjustLabel = StockAdjustService.HistoryLabel }
+            : new { PartId = partId };
+        var rows = await db.QueryAsync<BuyHistoryItem>(sql, param);
         return rows.AsList();
     }
 

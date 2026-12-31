@@ -3,6 +3,7 @@ using System.Collections.ObjectModel;
 using System.Windows;
 using QP11.Core.Entities;
 using QP11.Core.Interfaces;
+using QP11.Wpf.Helpers;
 
 namespace QP11.Wpf.Views;
 
@@ -47,7 +48,7 @@ public partial class MemberCardWindow : Window
 
     private void BtnAdd_Click(object sender, RoutedEventArgs e)
     {
-        var dlg = new MemberEditWindow { Owner = Window.GetWindow(this) };
+        var dlg = new MemberEditWindow { Owner = DialogOwnerHelper.GetSafeOwner(this) };
         if (dlg.ShowDialog() == true) LoadMembers();
     }
 
@@ -58,7 +59,7 @@ public partial class MemberCardWindow : Window
             MessageBox.Show("请选择要编辑的会员", "提示");
             return;
         }
-        var dlg = new MemberEditWindow(member) { Owner = Window.GetWindow(this) };
+        var dlg = new MemberEditWindow(member) { Owner = DialogOwnerHelper.GetSafeOwner(this) };
         if (dlg.ShowDialog() == true) LoadMembers();
     }
 

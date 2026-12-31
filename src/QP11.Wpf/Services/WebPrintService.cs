@@ -117,6 +117,8 @@ public static class WebPrintService
             }
 
             await billData.LoadCompanyInfoAsync();
+            // 明细备注追加工厂内部编码（网络静默打印同样生效，仅打印展示）
+            await billData.AppendFactoryNosToItemMemoAsync();
 
             var settings = PrintSettingsService.Load();
             var columns = settings.BillPrint.GetColumns(billType);

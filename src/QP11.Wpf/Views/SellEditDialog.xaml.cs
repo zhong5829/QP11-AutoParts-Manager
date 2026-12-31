@@ -10,6 +10,7 @@ using System.Windows.Media;
 using Dapper;
 using QP11.Core.Entities;
 using QP11.Core.Interfaces;
+using QP11.Services;
 using QP11.Wpf.Helpers;
 
 namespace QP11.Wpf.Views;
@@ -281,7 +282,26 @@ public partial class SellEditDialog : Window
         try
         {
             using var db = await _dbFactory.CreateAsync();
-            var sql = @"SELECT bill_buy.sn AS Sn, detail_buy.amount AS Amount,
+            // 库存修改留痕（stock_adjust_log）合并展示为供应商"库存修改"，不生成采购单
+            var hasAdjustLog = await StockAdjustService.TableExistsAsync(db);
+            var sql = hasAdjustLog
+                ? @"SELECT * FROM (
+                        SELECT bill_buy.sn AS Sn, detail_buy.amount AS Amount,
+                               detail_buy.inprice AS Inprice, detail_buy.datetime AS Datetime,
+                               supplier_infor.name AS SupplierName,
+                               ISNULL(bill_buy.flag, 0) AS Flag
+                        FROM detail_buy
+                        LEFT JOIN bill_buy ON bill_buy.sn = detail_buy.sn
+                        LEFT JOIN supplier_infor ON supplier_infor.sid = bill_buy.supplier
+                        WHERE detail_buy.partid = @PartId
+                        UNION ALL
+                        SELECT 'KC' + CAST(id AS varchar(12)) AS Sn, amount AS Amount,
+                               CAST(0 AS money) AS Inprice, datetime AS Datetime,
+                               @AdjustLabel AS SupplierName, 0 AS Flag
+                        FROM stock_adjust_log
+                        WHERE partid = @PartId
+                    ) t ORDER BY t.Datetime DESC"
+                : @"SELECT bill_buy.sn AS Sn, detail_buy.amount AS Amount,
                         detail_buy.inprice AS Inprice, detail_buy.datetime AS Datetime,
                         supplier_infor.name AS SupplierName,
                         ISNULL(bill_buy.flag, 0) AS Flag
@@ -290,11 +310,15 @@ public partial class SellEditDialog : Window
                         LEFT JOIN supplier_infor ON supplier_infor.sid = bill_buy.supplier
                         WHERE detail_buy.partid = @PartId
                         ORDER BY detail_buy.datetime DESC";
-            var data = (await db.QueryAsync<dynamic>(sql, new { PartId = _partId })).ToList();
+            var param = hasAdjustLog
+                ? (object)new { PartId = _partId, AdjustLabel = StockAdjustService.HistoryLabel }
+                : new { PartId = _partId };
+            var data = (await db.QueryAsync<dynamic>(sql, param)).ToList();
             dgBuyHistory.ItemsSource = data;
-            // 取最后一次进价（已按日期降序排列）
-            if (data.Count > 0 && data[0].Inprice != null)
-                _lastInprice = (decimal)data[0].Inprice;
+            // 取最后一次进价（已按日期降序排列）；库存修改行的进价为 0，跳过取最近一次真实进价
+            var lastBuy = data.FirstOrDefault(x => x.Inprice != null && (decimal)x.Inprice > 0);
+            if (lastBuy != null)
+                _lastInprice = (decimal)lastBuy.Inprice;
         }
         catch (Exception ex)
         {
@@ -522,6 +546,8 @@ public partial class SellEditDialog : Window
         string? sn;
         try { sn = row.Sn as string; } catch { return; }
         if (string.IsNullOrEmpty(sn)) return;
+        // 库存修改留痕行（KC+序号）没有采购单据，双击不打开单据详情
+        if (sn.StartsWith("KC", StringComparison.OrdinalIgnoreCase)) return;
 
         var win = new OrderDetailWindow(sn, OrderType.Buy);
         // 详情窗口内修改供应商后，立即刷新进货历史列表的供应商名称

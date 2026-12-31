@@ -748,6 +748,9 @@ public partial class SellReturnControl : UserControl, ITabContent
                     Memo = d.Memo
                 });
             }
+            // 明细备注追加工厂内部编码（仅打印展示，不写库）
+            await billData.AppendFactoryNosToItemMemoAsync();
+
             var dlg = new PrintPreviewWindow(billData, $"退货单-{txtBillNo.Text}")
             {
                 Owner = Window.GetWindow(this)

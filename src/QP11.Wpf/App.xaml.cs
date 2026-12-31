@@ -186,6 +186,7 @@ public partial class App : Application
             services.AddSingleton<MemoService>();
             services.AddSingleton<PrintLogService>();
             services.AddSingleton<PartFactoryNoService>();
+            services.AddSingleton<StockAdjustService>();
             services.AddSingleton<MonthlyFinanceService>();
 
             // ViewModel
@@ -284,6 +285,20 @@ public partial class App : Application
                 catch (Exception ex)
                 {
                     Log.Warning(ex, "启动时创建 part_factory_no 表失败，将在首次使用时重试");
+                }
+            });
+
+            // 启动时确保库存修改留痕表存在（后台执行，失败仅记录日志不阻塞启动）
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await ServiceProvider.GetRequiredService<StockAdjustService>().EnsureTableAsync();
+                    Log.Information("stock_adjust_log 表就绪");
+                }
+                catch (Exception ex)
+                {
+                    Log.Warning(ex, "启动时创建 stock_adjust_log 表失败，将在首次使用时重试");
                 }
             });
 

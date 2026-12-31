@@ -124,6 +124,11 @@ public partial class SellControl : UserControl, ITabContent
     private int _lastQueryBoxIndex; // 记录上次聚焦的查询输入框索引
     private BillSell? _selectedBill;
 
+    // 收款方式勾选联动：_suppressPayToggle 防止程序改金额/勾选时触发联动逻辑；
+    // _legacyPaymentEditMode 表示编辑历史"部分/分笔付款"单据时，允许直接改各方式金额
+    private bool _suppressPayToggle;
+    private bool _legacyPaymentEditMode;
+
     // 双击 Shift 定位到客户输入框：记录上次 Shift 按下时刻，两次间隔 ≤ 500ms 视为双击
     private DateTime _lastShiftPressTime = DateTime.MinValue;
     private const double ShiftDoubleClickIntervalMs = 500;
@@ -499,6 +504,48 @@ public partial class SellControl : UserControl, ITabContent
         }
     }
 
+    /// <summary>
+    /// 右键菜单：把选中配件的库存改为指定数量。
+    /// 差异写入 stock_adjust_log，只合并显示在各"进货历史"中（供应商=库存修改），不生成采购单。
+    /// </summary>
+    private async void MiModifyStock_Click(object sender, RoutedEventArgs e)
+    {
+        if (dgParts.SelectedItem is not PartStockDisplay row)
+        {
+            MessageBox.Show("请先在配件列表中选择一行配件", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        var dlg = new StockModifyWindow(row) { Owner = Window.GetWindow(this) };
+        if (dlg.ShowDialog() != true) return;
+
+        try
+        {
+            var service = App.ServiceProvider.GetRequiredService<StockAdjustService>();
+            var result = await service.AdjustAsync(row.PartId, dlg.NewAmount, App.CurrentUser?.Username);
+
+            MessageBox.Show($"库存已修改：{result.Before} → {result.After}（差异 {result.Delta:+#;-#;0} 已写入进货历史）",
+                "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+
+            // 刷新库存列并保持选中同一配件
+            await LoadPartList();
+            if (dgParts.ItemsSource is IEnumerable<PartStockDisplay> list)
+            {
+                var match = list.FirstOrDefault(p => p.PartId == row.PartId);
+                if (match != null)
+                {
+                    dgParts.SelectedItem = match;
+                    dgParts.ScrollIntoView(match);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Serilog.Log.Warning(ex, "修改库存失败 PartId={PartId}", row.PartId);
+            MessageBox.Show($"修改库存失败: {ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
     /// <summary>右键菜单：修改选中配件的档案属性，保存后立即刷新配件列表</summary>
     private async void MiEditPart_Click(object sender, RoutedEventArgs e)
     {
@@ -694,6 +741,7 @@ public partial class SellControl : UserControl, ITabContent
         txtSumBillTotal.Text = billTotal.ToString("N2");
         txtSumAmount.Text = _viewModel.Details.Sum(d => d.Amount).ToString();
 
+        SyncCheckedPayAmount();
         UpdateArrear();
     }
 
@@ -711,7 +759,132 @@ public partial class SellControl : UserControl, ITabContent
     }
 
     private void TxtDiscountRate_TextChanged(object sender, TextChangedEventArgs e) => UpdateTotals();
-    private void Payment_TextChanged(object sender, TextChangedEventArgs e) => UpdateArrear();
+
+    private void Payment_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        UpdateChecknoEnabled();
+        UpdateArrear();
+    }
+
+    /// <summary>收款方式勾选框（单选互斥）：勾选即该方式收开票全额 → 欠款0（结算后全额做账）；取消勾选 → 全额挂账</summary>
+    private void PayMethod_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_suppressPayToggle || !IsLoaded || sender is not CheckBox chk) return;
+
+        var pairing = new (CheckBox Check, TextBox Amount)[]
+        {
+            (chkCash, txtCash), (chkChecks, txtChecks), (chkZhifubao, txtZhifubao), (chkWeixin, txtWeixin)
+        };
+
+        // 一旦按勾选口径收款，退出历史分笔付款的金额可编辑状态
+        SetLegacyPaymentEdit(false);
+
+        var billTotal = decimal.TryParse(txtBillTotal.Text, out var bt) ? bt : 0m;
+        _suppressPayToggle = true;
+        try
+        {
+            foreach (var (other, amount) in pairing)
+            {
+                if (other == chk) continue;
+                other.IsChecked = false;
+                amount.Text = "0";
+            }
+        }
+        finally
+        {
+            _suppressPayToggle = false;
+        }
+
+        var amountBox = pairing.First(p => p.Check == chk).Amount;
+        amountBox.Text = chk.IsChecked == true ? billTotal.ToString("N2") : "0";
+
+        UpdateChecknoEnabled();
+        UpdateArrear();
+    }
+
+    /// <summary>明细/折扣变化后，把已勾选收款方式的只读金额同步为最新开票总额，保持"全额做账"</summary>
+    private void SyncCheckedPayAmount()
+    {
+        if (_legacyPaymentEditMode || _suppressPayToggle) return;
+
+        var billTotal = decimal.TryParse(txtBillTotal.Text, out var bt) ? bt : 0m;
+        var target = chkCash.IsChecked == true ? txtCash
+            : chkChecks.IsChecked == true ? txtChecks
+            : chkZhifubao.IsChecked == true ? txtZhifubao
+            : chkWeixin.IsChecked == true ? txtWeixin
+            : null;
+        if (target == null) return;
+
+        var text = billTotal.ToString("N2");
+        if (target.Text != text) target.Text = text;
+    }
+
+    /// <summary>历史单据存在部分/分笔付款时，切换到金额可编辑模式（默认勾选口径金额只读）</summary>
+    private void SetLegacyPaymentEdit(bool enabled)
+    {
+        if (_legacyPaymentEditMode == enabled) return;
+
+        _legacyPaymentEditMode = enabled;
+        foreach (var box in new[] { txtCash, txtChecks, txtZhifubao, txtWeixin })
+        {
+            box.IsReadOnly = !enabled;
+            box.Background = enabled ? Brushes.White : Brushes.LightGray;
+        }
+        txtPayHint.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>支票号仅勾选"支票"（或历史分笔付款含支票金额）时可填</summary>
+    private void UpdateChecknoEnabled()
+    {
+        var enabled = _legacyPaymentEditMode
+            ? decimal.TryParse(txtChecks.Text, out var ck) && ck > 0.01m
+            : chkChecks.IsChecked == true;
+        txtCheckno.IsEnabled = enabled;
+        if (!enabled) txtCheckno.Text = "";
+    }
+
+    /// <summary>编辑历史单据时还原收款状态：单一方式全额=勾选；部分/分笔=金额可编辑；未收款=全额挂账</summary>
+    private void ApplyPaymentsToUi(BillSell bill)
+    {
+        var methods = new (CheckBox Check, TextBox Amount, decimal Value)[]
+        {
+            (chkCash, txtCash, bill.Cash ?? 0m),
+            (chkChecks, txtChecks, bill.Checks ?? 0m),
+            (chkZhifubao, txtZhifubao, bill.Zhifubao ?? 0m),
+            (chkWeixin, txtWeixin, bill.Weixin ?? 0m)
+        };
+        var paid = methods.Sum(m => m.Value);
+        var billTotal = decimal.TryParse(txtBillTotal.Text, out var bt) ? bt : 0m;
+
+        _suppressPayToggle = true;
+        try
+        {
+            foreach (var m in methods)
+            {
+                m.Check.IsChecked = false;
+                m.Amount.Text = m.Value.ToString("N2");
+            }
+
+            var used = methods.Where(m => m.Value > 0.01m).ToList();
+            // 单一方式且已收合计=开票总额 → 视为"勾选全额做账"
+            var isSingleFull = used.Count == 1 && Math.Abs(paid - billTotal) < 0.01m;
+            if (isSingleFull)
+            {
+                used[0].Check.IsChecked = true;
+                used[0].Amount.Text = billTotal.ToString("N2");
+            }
+            // 部分付款/分笔付款 → 保留原金额并允许直接修改（不丢历史数据）
+            SetLegacyPaymentEdit(!isSingleFull && paid > 0.01m);
+        }
+        finally
+        {
+            _suppressPayToggle = false;
+        }
+
+        UpdateChecknoEnabled();
+        UpdateArrear();
+    }
 
     private void BtnSwitchMode_Click(object sender, RoutedEventArgs e) => ToggleMode();
 
@@ -804,10 +977,6 @@ public partial class SellControl : UserControl, ITabContent
             txtCheckno.Text = bill.Checkno ?? "";
             var dbRate = bill.DiscountRate ?? 0m;
             txtDiscountRate.Text = (dbRate == 0m || dbRate >= 1m) ? "0" : dbRate.ToString();
-            txtCash.Text = bill.Cash?.ToString() ?? "0";
-            txtChecks.Text = bill.Checks?.ToString() ?? "0";
-            txtZhifubao.Text = bill.Zhifubao?.ToString() ?? "0";
-            txtWeixin.Text = bill.Weixin?.ToString() ?? "0";
             txtMemo.Text = bill.Memo ?? "";
 
             var details = await _viewModel.LoadDetailsAsync(sn);
@@ -829,6 +998,8 @@ public partial class SellControl : UserControl, ITabContent
                 });
             }
             UpdateTotals();
+            // 按历史收款金额还原勾选/挂账状态（部分/分笔付款单据保留金额可编辑）
+            ApplyPaymentsToUi(bill);
             // ClearBill() 已在 ToggleMode 中执行过，需重新设置编辑标志
             _viewModel.IsEditMode = true;
             _viewModel.EditSn = sn;
@@ -1218,6 +1389,9 @@ public partial class SellControl : UserControl, ITabContent
                     });
                 }
             }
+
+            // 明细备注追加工厂内部编码（仅打印展示，不写库）
+            await billData.AppendFactoryNosToItemMemoAsync();
 
             var dlg = new PrintPreviewWindow(billData, $"{(isReturnBill ? "退货单" : "销售单")}-{_selectedBill.Sn}")
             {
@@ -1660,6 +1834,8 @@ public partial class SellControl : UserControl, ITabContent
             });
         }
 
+        // 明细备注追加工厂内部编码（仅打印展示，不写库）
+        await billData.AppendFactoryNosToItemMemoAsync();
         return billData;
     }
 
@@ -1694,10 +1870,24 @@ public partial class SellControl : UserControl, ITabContent
         txtDiscountRate.Text = "0";
         txtTotal.Text = "";
         txtBillTotal.Text = "";
-        txtCash.Text = "0";
-        txtChecks.Text = "0";
-        txtZhifubao.Text = "0";
-        txtWeixin.Text = "0";
+        _suppressPayToggle = true;
+        try
+        {
+            chkCash.IsChecked = false;
+            chkChecks.IsChecked = false;
+            chkZhifubao.IsChecked = false;
+            chkWeixin.IsChecked = false;
+            txtCash.Text = "0";
+            txtChecks.Text = "0";
+            txtZhifubao.Text = "0";
+            txtWeixin.Text = "0";
+        }
+        finally
+        {
+            _suppressPayToggle = false;
+        }
+        SetLegacyPaymentEdit(false);
+        UpdateChecknoEnabled();
         txtArrear.Text = "0";
         txtMemo.Text = "";
         txtSumTotal.Text = "0.00";

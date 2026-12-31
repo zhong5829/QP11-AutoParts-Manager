@@ -1,0 +1,49 @@
+<Window x:Class="QP11.Wpf.Views.StockModifyWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:QP11.Wpf.Controls"
+        Title="修改库存" Width="430" SizeToContent="Height"
+        WindowStartupLocation="CenterOwner" ResizeMode="NoResize" ShowInTaskbar="False">
+    <Grid Margin="16">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <TextBlock Grid.Row="0" Text="配件编号:" VerticalAlignment="Center" Margin="0,0,8,6"/>
+        <TextBlock Grid.Row="0" Grid.Column="1" x:Name="txtPartNo" VerticalAlignment="Center" Margin="0,0,0,6"
+                   FontWeight="Bold" TextTrimming="CharacterEllipsis"/>
+
+        <TextBlock Grid.Row="1" Text="配件名称:" VerticalAlignment="Center" Margin="0,0,8,6"/>
+        <TextBlock Grid.Row="1" Grid.Column="1" x:Name="txtName" VerticalAlignment="Center" Margin="0,0,0,6"
+                   TextWrapping="Wrap"/>
+
+        <TextBlock Grid.Row="2" Text="当前库存:" VerticalAlignment="Center" Margin="0,0,8,6"/>
+        <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Margin="0,0,0,6">
+            <TextBlock x:Name="txtCurrent" FontWeight="Bold" Foreground="Red" VerticalAlignment="Center"/>
+            <TextBlock Text="　仓位:" Foreground="Gray" VerticalAlignment="Center"/>
+            <TextBlock x:Name="txtPlace" Foreground="Gray" VerticalAlignment="Center"/>
+        </StackPanel>
+
+        <TextBlock Grid.Row="3" Text="修改后库存:" VerticalAlignment="Center" Margin="0,0,8,6"/>
+        <TextBox Grid.Row="3" Grid.Column="1" x:Name="txtNewAmount" Width="140" HorizontalAlignment="Left"
+                 Margin="0,0,0,6" controls:IntegerInputHelper.IsEnabled="True"
+                 TextChanged="TxtNewAmount_TextChanged"/>
+
+        <TextBlock Grid.Row="4" Text="差　　异:" VerticalAlignment="Center" Margin="0,0,8,10"/>
+        <TextBlock Grid.Row="4" Grid.Column="1" x:Name="txtDiff" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,0,10"/>
+
+        <StackPanel Grid.Row="5" Grid.ColumnSpan="2" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,6,0,0">
+            <Button Content="确 定" Width="80" Height="28" Margin="10,0" Click="BtnOk_Click" IsDefault="True"/>
+            <Button Content="取 消" Width="80" Height="28" Margin="10,0" IsCancel="True"/>
+        </StackPanel>
+    </Grid>
+</Window>

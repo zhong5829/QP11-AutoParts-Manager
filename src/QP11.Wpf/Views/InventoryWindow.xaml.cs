@@ -9,6 +9,7 @@ using Microsoft.Extensions.DependencyInjection;
 using QP11.Core.Models;
 using QP11.Core.Interfaces;
 using QP11.Services;
+using QP11.Wpf.Helpers;
 
 namespace QP11.Wpf.Views;
 
@@ -17,6 +18,12 @@ public partial class InventoryWindow : Window
     private readonly IPartRepository _partRepo;
     private readonly ExportService _exportService;
     private CancellationTokenSource? _searchCts;
+
+    /// <summary>
+    /// 本页由 WindowHostControl 以"内容挂载"方式嵌入主窗口 Tab，自身从未 Show，
+    /// 子窗口 Owner 需走 DialogOwnerHelper 回退到已显示的主窗口。
+    /// </summary>
+    private Window? DialogOwner => DialogOwnerHelper.GetSafeOwner(this);
 
     public InventoryWindow(IPartRepository partRepo, ExportService exportService)
     {
@@ -63,17 +70,15 @@ public partial class InventoryWindow : Window
 
     private void BtnAlert_Click(object sender, RoutedEventArgs e)
     {
-        var owner = Window.GetWindow(this);
         var win = new StockAlertWindow(
             App.ServiceProvider.GetRequiredService<IPartRepository>(),
-            App.ServiceProvider.GetRequiredService<IPartQueryService>()) { Owner = owner };
+            App.ServiceProvider.GetRequiredService<IPartQueryService>()) { Owner = DialogOwner };
         win.ShowDialog();
     }
 
     private void BtnAddPart_Click(object sender, RoutedEventArgs e)
     {
-        var owner = Window.GetWindow(this);
-        var dlg = new PartEditWindow { Owner = owner };
+        var dlg = new PartEditWindow { Owner = DialogOwner };
         if (dlg.ShowDialog() == true)
             LoadParts();
     }
@@ -90,7 +95,7 @@ public partial class InventoryWindow : Window
         {
             var part = await _partRepo.GetByIdAsync(partid);
             if (part == null) return;
-            var dlg = new PartEditWindow(part) { Owner = Window.GetWindow(this) };
+            var dlg = new PartEditWindow(part) { Owner = DialogOwner };
             if (dlg.ShowDialog() == true)
                 LoadParts();
         }
